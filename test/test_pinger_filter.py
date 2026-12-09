@@ -78,9 +78,15 @@ def fix_json(t, a, seq):
                                              "data": data}}})
 
 
-def scenario(target, boat, duration=120.0, latency=1.5, fix_dt=0.5, odom_dt=0.1, noise_deg=1.0,
-             outliers=0.0, seed=1, gaps=()):
-    """Events (t, 'odom' | 'fix', payload) and the clean world fixes."""
+def scenario(target, boat, duration=120.0, latency=None, fix_dt=0.5, odom_dt=0.1, noise_deg=1.0,
+             outliers=0.0, seed=1, gaps=(), mount_deg=None):
+    """Events (t, 'odom' | 'fix', payload) and the clean world fixes. The simulated
+    antenna is the calibrated one (the defaults' latency_s and mount_yaw_deg, since
+    2026-12-06) unless latency / mount_deg are given."""
+    defaults = pp.load_params().values
+    latency = defaults["latency_s"] if latency is None else latency
+    mount = math.radians(defaults["mount_yaw_deg"] if mount_deg is None else mount_deg)
+    cm, sm = math.cos(-mount), math.sin(-mount)
     rng = np.random.default_rng(seed)
     ev = []
     t = 0.0
@@ -104,8 +110,9 @@ def scenario(target, boat, duration=120.0, latency=1.5, fix_dt=0.5, odom_dt=0.1,
                 wx += rng.uniform(-20, 20)
                 wy += rng.uniform(-20, 20)
             c, s = math.cos(yaw), math.sin(yaw)
-            seq += 1
-            ev.append((t + 2e-4, "fix", fix_json(t, (c * wx + s * wy, -s * wx + c * wy, 2.0), seq)))
+            bx, by = c * wx + s * wy, -s * wx + c * wy          # body frame
+            seq += 1                                            # acoustic = body rotated back by the mount
+            ev.append((t + 2e-4, "fix", fix_json(t, (cm * bx - sm * by, sm * bx + cm * by, 2.0), seq)))
             clean.append((t, x + wx, y + wy))
         t = round(t + fix_dt, 9)
     ev.sort(key=lambda e: e[0])
@@ -185,7 +192,7 @@ def test_tuning_file():
                   for n, spec in pp.load_schema()["parameters"].items()))
         check("template, all commented out: the preset's values",
               pp.load_params(yaml_path=f).values == P().values)
-        open(f, "w").write(text.replace("  # latency_s: 1.5 ", "  latency_s: 0.9 "))
+        open(f, "w").write(text.replace("  # latency_s: 0.81 ", "  latency_s: 0.9 "))
         check("one uncommented line changes that value only",
               pp.load_params(yaml_path=f).values == P(latency_s=0.9).values)
         try:
@@ -204,16 +211,22 @@ def test_tuning_file():
 # ---------------------------------------------------------------------------
 
 def test_still_target_rms():
-    """Still target at 5-30 m, 10 % wild fixes: filtered RMS <= half the raw RMS."""
+    """Still target at 5-30 m, 10 % wild fixes: filtered RMS <= half the raw RMS.
+    The defaults (calibrated 2026-12-04 for field noise) on a scene with the
+    field-measured 13 deg bearing noise; the 1 deg variants on a 1 deg scene."""
     for rng_m in (5.0, 12.0, 20.0, 30.0):
         def target(t, r=rng_m):
             return (r, 0.0)
-        ev, clean = scenario(target, circle_boat(radius=3.0, speed=0.6), duration=180.0,
-                             outliers=0.10, seed=int(rng_m))
-        raw = np.array([math.hypot(x - rng_m, y) for t, x, y in clean if t >= 20.0])
-        raw_rms = float(np.sqrt(np.mean(raw ** 2)))
-        for name, params in (("defaults", P()), ("spec noise", P(sigma_bearing_deg=1.0)),
-                             ("static_target", P("static_target", sigma_bearing_deg=1.0))):
+        scenes = {}
+        for noise in (1.0, 13.0):
+            ev, clean = scenario(target, circle_boat(radius=3.0, speed=0.6), duration=180.0,
+                                 outliers=0.10, seed=int(rng_m), noise_deg=noise)
+            raw = np.array([math.hypot(x - rng_m, y) for t, x, y in clean if t >= 20.0])
+            scenes[noise] = (ev, float(np.sqrt(np.mean(raw ** 2))))
+        for name, params, noise in (("defaults, 13 deg noise", P(), 13.0),
+                                    ("spec noise", P(sigma_bearing_deg=1.0), 1.0),
+                                    ("static_target", P("static_target", sigma_bearing_deg=1.0), 1.0)):
+            ev, raw_rms = scenes[noise]
             f_rms, n = rms_vs_truth(run(ev, params)[2], target)
             check(f"still {rng_m:.0f} m, {name}: RMS {f_rms:.2f} <= 0.5 x raw {raw_rms:.2f}",
                   n > 100 and f_rms <= 0.5 * raw_rms, (f_rms, raw_rms, n))
@@ -264,9 +277,9 @@ def test_latency_compensation():
 
     def boat(t):
         return 0.0, 0.0, 0.2 * t, 0.0, 0.2
-    ev, _ = scenario(target, boat, duration=100.0, latency=1.5, seed=5)
+    ev, _ = scenario(target, boat, duration=100.0, latency=1.5, mount_deg=0.0, seed=5)
     for lat, ok in ((1.5, lambda d: d < 0.5), (0.0, lambda d: d > 4.0)):
-        w = np.array([f["world"] for f in run(ev, P(latency_s=lat))[1] if f["world"]])
+        w = np.array([f["world"] for f in run(ev, P(latency_s=lat, mount_yaw_deg=0.0))[1] if f["world"]])
         disp = float(np.sqrt(np.mean(np.hypot(w[:, 0] - 20.0, w[:, 1]) ** 2)))
         check(f"latency {lat} s: world dispersion {disp:.2f} m", ok(disp), disp)
 

@@ -25,7 +25,9 @@ What the launch files do not make obvious:
   autopilot armed): MANUAL → `default` (normal 73/74 mapping) → wait ~3.5 s disarmed (Rover
   sets the ±1000 thruster range only in its disarmed 1 Hz loop) → arm (2 s retries) →
   `override` (`arm_sequence_step`). Never blocking: after `arm_timeout` it proceeds; `rearm`
-  retries. Parameters `arm_on_connect` (True, session only), `arm_timeout` (15 s),
+  retries, also during a run (2026-12-06, owner order: a few seconds out of override, no
+  thrust reaches the water, the run and its CSV go on; refused only while the E-STOP is
+  latched). Parameters `arm_on_connect` (True, session only), `arm_timeout` (15 s),
   `arm_default_timeout` (25 s). The E-STOP still disarms.
 - **Pinger** (2026-11-24): `BlueBoat_launch.py` always starts `pinger_estimator` (the one producer of
   `/blueboat/pinger_coordinates` and `/blueboat/pinger/*`). `pinger_mode` (`off|follow|log`, '' = from
@@ -67,9 +69,12 @@ python3 test/test_yaw_wrap.py                     # heading at +-180 deg, MPC/PI
 python3 test/test_bag_replay_track.py             # 18 ROS-free checks; 29 with ROS + the recorded bag
 /usr/bin/python3 test/test_pinger_filter.py       # pinger filter, parameters + tuning file, live retune, legacy bit-identity (101 checks)
 /usr/bin/python3 test/test_yaml_trajectory_end.py # a non-loop path clamps (pose + heading), a loop wraps (21 checks)
+/usr/bin/python3 test/test_loiter.py              # keep-location (Rover LOITER port) closed loop: plant +-95 %, deadband, 4 Hz odometry, noise, wind (--report: metrics)
 python3 test/mc_harness.py --pinger-modes         # pinger modes A4: configure table, log w/o path = 0 /path_request, stale hold
 python3 test/pinger_integration.py --mode log     # ROS graph: estimator -> robot_interface CSV + sidecar, tuning file created and a live edit applied (also --mode follow)
-python3 test/gazebo_path_end.py --controllers PID,LoS,MPC   # Gazebo, headless, isolated: non-loop end held >= 60 s, loop wraps
+python3 test/gazebo_path_end.py --controllers PID,LoS,MPC   # Gazebo, headless, isolated: non-loop end held >= 60 s (keep-location), loop wraps; --far: start 32 m off (path approach)
+python3 test/test_path_approach.py                # harness: far starts (approach, no straight +-20 N run), path end held, near start unchanged (57 checks)
+python3 test/gazebo_hold.py --controllers PID,LoS,MPC       # Gazebo, headless, isolated: drive to a manual target 15 m behind, hold 120 s (--label old on a HEAD install compares)
 QT_QPA_PLATFORM=offscreen python3 log_reviewer/smoke_test.py   # skips without a poslog under ~/ros2_ws/data
 python3 .claude/tools/interface_inventory.py --check .claude/tools/interface_baseline.json  # 0 = unchanged
 # deterministic tick-level harness (ROS sourced + install + venv with acados for MPC):
@@ -83,7 +88,8 @@ python3 test/gazebo_path_update.py --replanner --out-dir /tmp/gz   # Gazebo, hea
 `mc_harness --compare` runs `circle`, `kin_square`, `fsin`, `manual`, `arrow`, `session`
 and `pinger` (PID/LoS only) for PID/LoS/MPC plus a real-parameter `kin_square` (23 runs),
 requiring `/thruster_input`, `/monitoring_data`, `/controller_target` and τ bit-identical
-tick by tick; `--scenarios replanner,replanner_session` adds the path-update runs. Since
+tick by tick (against a revision before 2026-12-06, `manual`, `arrow` and `session` differ from
+the tick a manual target is sent: the keep-location law was replaced; the other 14 stay identical); `--scenarios replanner,replanner_session` adds the path-update runs. Since
 2026-11-13 the gate is run with `--param gain_profile:=sim` (a simulation's default column is
 now the real boat's; a revision that predates the parameter ignores it), and a run that
 differs prints its first differing tick beside the first tick at which the measured yaw

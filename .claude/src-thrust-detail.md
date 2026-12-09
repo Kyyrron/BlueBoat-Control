@@ -10,8 +10,8 @@
   (starboard) and `thruster2` at `y = +0.295` (port), and the yaw moment of a body-x force at
   `y` is `-y*Fx`, reproducing `+0.295 / -0.295` exactly; `ROV.read_model` sorts thruster
   joints alphabetically, so `forces[0]` drives `thruster1`; `simulation_interface` unpacks
-  `r, l = thr_input`; `solve_LoS` builds `[v + 0.295*yaw_rate, v - 0.295*yaw_rate]` (pursuit and
-  pinger; `manual_keep_location` uses `yaw_rate/2`, halved 2026-10-27);
+  `r, l = thr_input`; `solve_LoS` builds `[v + 0.295*yaw_rate, v - 0.295*yaw_rate]` (pinger
+  pursuit); `loiter.py` splits its wrench `f = X/2 ± N/(2·0.295)` (keep-location);
   `manualMove` treats `input[0]` as right; and the CLI's `move <left> <right> <s>` is stored
   as `[right, left]`.
 - **Saturation is uniform everywhere, and it is one number.** PWM clamps to
@@ -49,7 +49,7 @@
   |---|---|---|
   | `solve_LoS`, pinger, **real boat** (`k_v = 0.15`) | surge | **3.28 m** |
   | `solve_LoS`, pinger, simulation (`k_v = 2.0`) | surge | 0.25 m |
-  | `solve_LoS`, manual target, real boat (double log) | surge | 0.30 m |
+  | keep-location (`loiter.py`) | surge, yaw | none: speed and rate loops with integrators |
   | PID point-following | along-track | 1.33 m |
   | LoS station-keeping hold | surge | 0.70 m |
   | PID path-following | cross-track | 0.67 m |
@@ -75,10 +75,8 @@
   (range, bearing) grid points, and the floor never *lowers* the surge at any of them. The
   modified region is **0.61–3.27 m at |bearing| ≤ 69.5°, 5.7 % of the `d ≤ 12 m` plane**;
   everywhere else the output is bit-identical, and `min_thrust = 0.0` reproduces the original
-  law exactly. The manual-target *pursuit* law never engages it (its own radius is 0.30 m,
-  inside the fade-in) — but since 2026-09-03 the manual **keep-location** surge carries its
-  own copy of the floor, written out separately because that one must not be coupled to
-  `hold_radius`. See the keep-location entry below.
+  law exactly. Since 2026-12-06 `solve_LoS` serves only the pinger pursuit; keep-location
+  (`loiter.py`, entry below) needs no floor.
 
   **What it does change, stated plainly.** Inside that region the floor raises `X` while
   holding `N`, so the commanded surge/yaw ratio rises and the turn radius grows — at
@@ -92,42 +90,69 @@
   It settles at **~0.81 m**, not at `hold_radius`: the fade-in itself dips back under the 2 N
   breakaway around 0.8 m, so the boat parks there. That is the price of continuity over a hard
   step, and it is well inside the 2 m bar this work was measured against.
-- **A reached manual target is held, not abandoned (2026-09-03).** `solve_LoS` used to latch on
-  arrival — one second astern, then zero thrust for the rest of the run, cleared only by a new
-  target. Any current then carried the boat out of the survey area with the controller
-  commanding nothing, and on the real boat the latch never armed at all (`safety_distance` is
-  −1.0 there), so the point law hunted instead of settling. `manual_keep_location` replaces the
-  latch with a state re-evaluated every tick: inside `manual_hold_radius` the boat is on
-  station, beyond `manual_reacquire_radius` the pursuit law takes back over, and in between the
-  surge is proportional to the gap, capped, `max(0, cos(bearing))`-shaped and floored to
-  `min_thrust`. **The yaw channel is untouched**, so the differential — which way the boat turns
-  and how hard — is the law it always was; only the common-mode surge is replaced. The gains
-  are chosen so the hold meets the pursuit law at the handover rather than stepping there:
-  8.38 N against 8.00 N on the real boat, 15.42 against 15.00 in simulation.
+- **Keep-location (2026-12-06): ArduPilot Rover's LOITER, ported (`loiter.py`).** Every held
+  point (manual target, the station's hold after the arrow keys, the replanner awaiting-hold,
+  the pinger hold, a path reference that stands still such as a path's end) goes through
+  `_hold_at` → `loiter.Loiter`; its drive also brings the boat to a far path reference
+  (`.claude/src-control-detail.md` "Far from the reference"). It **replaced**
+  `manual_keep_location` and the manual branch of `solve_LoS` on owner order, with no legacy
+  switch. Their parameters `manual_hold_radius`, `manual_reacquire_radius`, `manual_hold_kx`,
+  `manual_hold_umax` and `manual_brake_time` are gone.
 
-  Measured on the harness plant with an explicit 2 N per-side deadband, starting on station,
-  real gains, final distance after 400 s:
+  **Why the old law failed in the field.** The evidence is the 2026-12-04 session
+  (`~/.ros/log/2026-12-04-12-23-10-186619-kyyrron-32493/launch.log`: master_control's per-tick
+  Target/Thrust print is a 20 Hz trace, 29 min within 1.5 m of a target) and the run bag
+  `Robot_data/2026_12_04-13_33_17-poslog/` (`rc/override` equals `rc/out`, so the commands
+  reach the motors exactly).
+  1. *It steered at the point it sat on.* The yaw term `0.295·point_k_psi·bearing` (k_psi 100,
+     so 14.75 N/rad per side in the hold) has no yaw-rate feedback (ζ ≈ 0.35 on the identified
+     plant before the odometry delay). Within 0.5 m the bearing is position noise and flips
+     through ±180°: there the command was a **saturating ±20 N spin on 22 % of ticks**. The same
+     22 % comes out of `test/test_loiter.py`'s plant with 0.3 m noise and the old law.
+  2. *A full-power spin is not in place.* At 14:42:52, on station at 0.1 m, the spin carried the
+     boat off at 0.6–0.9 m/s to 9.4 m in 11 s. Past 1.5 m the pursuit law took over. Its surge
+     was **not gated by bearing** (forward with the target behind) and, through the double log,
+     was 7 N per side at 1.5 m and 16 N at 8.7 m, with no speed feedback or acceleration limit.
+     That was the "accelerates hard and is hard to stop".
+  3. *Dead zones and a fake brake.* Inside 1 m the surge was 0, and a yaw error under 7.8° gave
+     under 2 N, which is in the ESC deadband. Between 0.5 and 1.0 m **both thrusters were under
+     2 N on 39 % of ticks**, and from 1.0 to 1.5 m the surge was at most 4 N. The arrival "brake"
+     `[-1, -1]` (PWM 1471/1529) also sat in the deadband. That was the "does nothing and drifts
+     away".
 
-  | current | keep-location | old latch | old real-boat pursuit |
-  |---|---|---|---|
-  | 0 N | 0.00 m | 0.00 m | 0.00 m |
-  | 2 N | 1.00 m | 27.2 m | 0.30 m |
-  | 8 N | 1.50 m | 108.7 m | 0.69 m |
-  | 12 N | 1.75 m | 163.0 m | 1.19 m |
+  **What replaced it** (the full law, its ArduPilot sources and knobs are in `loiter.py`):
+  - A distant point is driven to as Rover GUIDED does: forward only, speed
+    `min(speed_max, speed_gain·d, √(2·decel·d))`, and a skid-steer pivot beyond
+    `loiter_pivot_angle`.
+  - Then it is held as Rover LOITER does. Outside `loiter_radius` the speed is `(d − R)·speed_gain`
+    toward the point, reversing if the point is behind (`loiter_type` 0, with hysteresis).
+    **Inside R the heading is held**, never steered at the point.
+  - Both channels are cascades on measured feedback: the surge from the odometry twist (N3) and
+    the yaw rate, each with feed-forward + PI, anti-windup and acceleration-limited demands. The
+    speed loop brakes with real reverse thrust. Below `loiter_stop_speed` with a zero demand the
+    surge output is 0 (Rover's "stopped").
+  - The wrench is uniformly scaled to `thrust_limit`, as everywhere.
 
-  The pursuit column parks tighter but is not an alternative: approaching from 5 m in calm
-  water it overshoots and runs away to 472 m on this model, the C8 failure mode, while the hold
-  settles at 0.22 m. The floor is what makes 1.00 m reachable — unfloored the proportional term
-  does not clear 2 N until 1.25 m, so the boat cannot reach the station it was told to hold.
-  `manual_hold_radius <= 0` disables the hold and restores the previous law bit-identically.
+  **Measured** (`test/test_loiter.py`, identified plant, 2 N deadband, 4 Hz odometry 0.3 s late,
+  0.3 m position noise; 5 seeds, wind along x unless stated):
 
-  Two limits worth keeping in mind. The floor applies to the **common-mode surge**, not per
-  side, so the inner thruster can still sit under 2 N — flooring per-side would alter the
-  differential, the one thing this must not do, and a per-side deadband is not invertible
-  without changing the wrench. And the modified region still reaches 3.27 m rather than 2 m;
-  pulling that in means raising `point_k_v` (0.15 → 0.246 puts the law's own 2 N crossing at
-  exactly 2.00 m), which is a change to the control law itself — it lifts far-field surge at
-  50 m from 10.70 N to 12.94 N — and has deliberately **not** been made here.
+  | case | old law | Rover-LOITER port |
+  |---|---|---|
+  | on station, calm: full-power spin / yaw-rate rms | 21.7 % / 21.9 °/s | 0 % / 0.1 °/s |
+  | wind 5 N: distance mean / p95 / yaw-rate rms | 1.38 / 2.31 m / 8.5 °/s | 2.29 / 2.89 m / 4.0 °/s |
+  | wind 10 N: distance mean / p95 / yaw-rate rms | 2.75 / 3.25 m / 5.5 °/s | 2.72 / 3.22 m / 3.7 °/s |
+  | arriving at 1 m/s on the point: furthest | 2.22 m | 1.60 m |
+
+  In steady wind LOITER settles **at** its circle, as ArduPilot's does: the boat drifts inside R
+  and drives back from the edge. A smaller `loiter_radius` holds tighter, but below about 1.5 m
+  it sits inside the position noise and the boat chases it again. With R = 1.0 the yaw-rate rms
+  in wind is 13–15 °/s and spins come back. Gazebo results (`sim_config:=field_equivalent`,
+  `test/gazebo_hold.py`) are in `FIELD_TUNING.md` §4.
+
+  *History.* Until 2026-09-03 `solve_LoS` latched to zero thrust on arrival, and a current
+  carried the boat away. The 2026-09-03 `manual_keep_location` held with a proportional surge
+  and the pursuit law's yaw term, which is the law the 2026-12-04 field day showed to be
+  unstable.
 
 ## Bag replay — evidence (2026-10-27)
 

@@ -1,0 +1,12 @@
+[INFO] [1796297076.000084348] [pausetest_rec]: Event publisher thread: Started
+[INFO] [1796297076.004666242] [pausetest_rec]: Starting recording to '/home/kyyrron/ros2_ws/src/BlueBoat-SideScanSonar/BlueBoat-Control/bag'
+[INFO] [1796297076.010800898] [pausetest_rec]: Subscribed to topic '/rosout'
+[INFO] [1796297076.012569775] [pausetest_rec]: Subscribed to topic '/events/write_split'
+[INFO] [1796297076.012796020] [pausetest_rec]: Listening for topics...
+[INFO] [1796297076.012993530] [pausetest_rec]: Topics discovery started.
+[INFO] [1796297080.061620993] [pausetest_rec]: Subscribed to topic '/parameter_events'
+[INFO] [1796297086.854042443] [pausetest_rec]: Topics discovery stopped.
+[INFO] [1796297086.854364346] [pausetest_rec]: Pausing recording.
+[INFO] [1796297086.854474914] [rosbag2_cpp]: Writing remaining messages from cache to the bag. It may take a while
+[INFO] [1796297086.857038402] [pausetest_rec]: Recording stopped
+[INFO] [1796297086.858069336] [pausetest_rec]: Event publisher thread: Exited

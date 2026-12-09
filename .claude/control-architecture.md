@@ -35,7 +35,7 @@ everything here: `blueboat_control/src/CLAUDE.md`; knobs: `FIELD_TUNING.md`.
 - **Live path update.** A run is **fixed-mission** (`path_source=mission`) or
   **replanner-owned**. A replanner run holds its own plan (`path_update.PathPlan`, evaluated
   by `YamlTrajectory.from_points`), never calls `/path_request`, starts holding at the boat
-  (keep-location law, `solve_LoS(keep_location=True)`), takes every path through
+  (keep-location law, `_hold_at` → `loiter.py`), takes every path through
   `/blueboat/update_path` and composes each window locally (`_replanner_reference_step`) —
   governor and controllers unchanged. Acceptance, in order: state gate (`not_ready`,
   `no_run`, `mission_owned`, `operator_override`), request validity, change-point range,
@@ -50,23 +50,52 @@ everything here: `blueboat_control/src/CLAUDE.md`; knobs: `FIELD_TUNING.md`.
   τ advances only against a **fresh** window (`path_stale_timeout`). `path_time` /
   `path_steps` are **derived**, never declared: PID/LoS `control_dt` / 2, MPC `mpc_time` /
   `mpc_horizon + 1` (6.0 s / 31 sim, 2.5 s / 16 real).
-- **Which law runs where:** manual target → `solve_LoS` (every `controller_type`), then
-  `manual_keep_location` once reached; path following → MPC `ur_mpc.MPCController.solve`,
+- **Which law runs where:** every held point (manual target, the station's hold after the
+  arrow keys, the replanner awaiting-hold, the pinger hold) → `_hold_at` → **`loiter.Loiter`**
+  (every `controller_type`, keep-location below); path following → MPC `ur_mpc.MPCController.solve`,
   PID `PIDLoS.compute` (with `u_ff`, `psi_path`), LoS `los_guidance`; pinger → PID
   `PIDLoS.compute(state, target)` body-frame with `psi_path=None`, LoS `solve_LoS`.
-  `solve_LoS` is a crude proportional pursuit law, not the path LoS, and works as-is.
+  `solve_LoS` is the pinger pursuit law only (crude proportional pursuit, not the path LoS).
   `PIDLoS` is always built with `lookahead = pid_lookahead = 2.5 m`.
-- **Station-keeping hold** (zero authored speed): gate `w = 1 − U_d/hold_speed` plus
-  `hold_radius`. `w` is exactly zero on every library shape (slowest: `sin` at 0.280 m/s),
-  so raising `hold_speed` above 0.28 would alter path following.
+- **Keep-location is ArduPilot Rover's LOITER** (2026-12-06, owner order; replaced
+  `manual_keep_location`, no legacy switch). `_custom_libraries/loiter.py` (ROS-free), one
+  instance keyed by the held point, restarted after any tick that held nothing. A new point
+  is first driven to as Rover GUIDED does (forward, skid-steer pivot beyond
+  `loiter_pivot_angle`, speed `min(speed_max, speed_gain·d, √(2·decel·d))`), then held:
+  outside `loiter_radius` (2 m) speed `(d − R)·speed_gain` toward the point, reversing if it
+  is behind (`loiter_type` 0); inside R the speed demand slews to 0 and **the heading is held,
+  never steered at the point**. Cascades on the measured surge and yaw rate (feed-forward +
+  PI each, anti-windup), Rover's stop below `loiter_stop_speed`, uniform saturation. Why the
+  old law failed (on-target ±20 N spins, no feedback, a −1 N "brake" in the deadband):
+  `src-thrust-detail.md` "Keep-location". Knobs: `loiter_*`, `FIELD_TUNING.md`. Tests:
+  `test/test_loiter.py`, `test/gazebo_hold.py`.
+- **A reference that stands still is held by keep-location too** (2026-12-06): when every pose
+  of the window is the same point (`_reference_stationary`: the end of a non-loop path until
+  STOP RUN, `station_keeping`, a dwell, the awaiting-YAML fallback), `_compute_command` calls
+  `_hold_at` on it instead of the path controller, for every `controller_type`. τ keeps
+  advancing, so a dwell ends by itself.
+- **Path approach** (2026-12-06): further than `path_approach_distance` (5 m) from a **moving**
+  reference, the boat is first driven to it by the same keep-location drive (pivot, drive,
+  stop) with τ frozen as under an operator override; on arrival (`loiter_arrive_radius`) the
+  path controller resumes with its memory reset (`_reset_controller_memory`, as at a run
+  start). Why: far from its reference MPC drove dead straight at ±20 N for 30 s and more (its
+  2.5 s horizon only sees that driving along the current heading shrinks the error fastest;
+  the bounds are per thruster inside its QP, so this was never a scaling fault) and PID ran
+  off. Evidence: `src-control-detail.md` "Far from the reference". Tests:
+  `test/test_path_approach.py`, `test/gazebo_path_end.py --far`.
+- **Station-keeping gate of PID / LoS** (zero authored speed): gate `w = 1 − U_d/hold_speed`
+  plus `hold_radius`. Since 2026-12-06 a fully stationary window never reaches it (above); it
+  acts only on a window moving slower than `hold_speed`. `w` is exactly zero on every library
+  shape (slowest: `sin` at 0.280 m/s), so raising `hold_speed` above 0.28 would alter path
+  following.
 - **Tuning knobs** are all declared unconditionally in `_declare_tuning_parameters` and read
   once at construction; gain triples are double arrays. Several defaults are **split
   real / sim-tuned**, chosen by `gain_profile` (`''` or `field` = the real boat's column, on
   the boat and, since 2026-11-13, in simulation; `sim` = the legacy column, simulation only)
   — no longer by `simulation`, which now decides only the log name and `/pose_arrow`. The
-  split covers (PID gains, point gains, LoS speed scale, MPC horizon/time/R and plant
-  model, `manual_hold_kx` — N/m). Also: `path_request_timeout` / `path_stale_timeout`
-  (1.0 s), `thruster_input_timeout` (0.5 s, both interface nodes), `param_sequence_timeout_s`
+  split covers (PID gains, pinger point gains, LoS speed scale, MPC horizon/time/R and plant
+  model); the `loiter_*` keep-location knobs have one column. Also: `path_request_timeout` /
+  `path_stale_timeout` (1.0 s), `thruster_input_timeout` (0.5 s, both interface nodes), `param_sequence_timeout_s`
   (20 s, `param_set`).
 - **`time_source`** (`master_control`, `simulation_interface`; default `wall`, additive,
   owner order 2026-11-07): `ros` = the node clock for every world-timing use (`src/CLAUDE.md`
@@ -101,10 +130,9 @@ Evidence and tables: `blueboat_control/src/CLAUDE.md` §5.
   `min_thrust · g · max(0, cos(bearing))` (both factors only reduce it; the yaw
   differential is untouched; `min_thrust = 0.0` restores the law). The boat parks at
   ~0.81 m by design.
-- **A reached manual target is held**: `manual_keep_location` re-evaluates every tick (on
-  station inside `manual_hold_radius`, pursuit beyond `manual_reacquire_radius`,
-  proportional capped floored surge between); yaw untouched; `manual_hold_radius <= 0`
-  restores the old latch bit-identically.
+- **A held point is kept by `loiter.py`** (§4, keep-location): its speed loop brakes with
+  real reverse thrust, inside `loiter_radius` the heading is held and, once slower than
+  `loiter_stop_speed`, the surge is zero (no hunting in the deadband).
 - **Loss of reference zeroes thrust at both ends**: `master_control` publishes `[0, 0]` on
   every early return; both interface nodes zero a command older than
   `thruster_input_timeout` (0.5 s). The watchdog does not disarm (`full_stop` stays the

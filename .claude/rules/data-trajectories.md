@@ -10,7 +10,6 @@ paths:
 ---
 # Data, trajectories, robot description, log reviewer (§6–§9)
 
-*Loaded automatically when a matching file is read or edited. The text below is `.claude/data-trajectories.md`*
-*(imported), the detail that this repository's `.claude/CLAUDE.md` summarises.*
-
-@../data-trajectories.md
+**Read `.claude/data-trajectories.md` before relying on or changing anything this rule's paths cover**: it is the detail
+that this repository's `.claude/CLAUDE.md` summarises. Not imported here: an `@` import in a path-scoped rule
+loads its file into every session whatever the paths say (observed 2026-12-06).

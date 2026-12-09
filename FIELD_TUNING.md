@@ -8,7 +8,7 @@
 |---|---|---|---|
 | `control_dt` | 0.05 s | `timer_callback` | Control-loop period. The governor rescales with it and the MPC solve must finish inside it. |
 | `thrust_limit` | 20.0 N | `publish_thrust` | Uniform per-pair saturation — the ratio between the two thrusters is preserved, never clipped per side. Also feeds the allocator and the MPC input bounds. |
-| `min_thrust` | 2.0 N | `solve_LoS`, `manual_keep_location` | ESC breakaway floor on point-LoS and manual-hold surge; `0.0` = the unfloored law exactly. |
+| `min_thrust` | 2.0 N | `solve_LoS` | ESC breakaway floor on the pinger pursuit surge; `0.0` = the unfloored law exactly. Keep-location (§4) needs none. |
 | `path_request_timeout` | 1.0 s | `timer_callback` | Re-issue a `/path_request` whose answer never came. Without it one lost response wedges the node for the run. |
 | `path_stale_timeout` | 1.0 s | `timer_callback` | Older window → the governor **holds `tau`** instead of running open-loop. |
 | `arrow_timeout` | 0.5 s | `timer_callback` | Dead-man of the station's arrow-key stream (20 Hz): an older command is not applied — zero thrust, and arrow control stays engaged rather than handing back to autonomous control. |
@@ -107,64 +107,97 @@ Surge = authored speed feedforward (no along-track integrator); yaw = P-D on hea
 
 `/rosout` lines to watch: `MPC solve FAILED …` (commands **zero thrust**, the boat drifts),
 `MPC solve took X ms of the 50 ms tick`, and `generated and compiled` vs `reused` at startup.
-Not used by this branch: `outer_*`, `inner_*`, `los_*`, `hold_*`, `point_*`, `manual_*`,
+Not used by this branch: `outer_*`, `inner_*`, `los_*`, `hold_*`, `point_*`, `loiter_*`,
 `min_thrust`.
 
 ---
 
-## 4. Manual target — pursuit in `solve_LoS`, hold in `manual_keep_location`
+## 4. Keep-location — ArduPilot Rover LOITER, `loiter.py` (2026-12-06)
 
-📍 `blueboat_control/src/master_control.py:516–535` · pursuit `:1165`, hold `:1223`
+📍 `blueboat_control/src/master_control.py:523` (parameters) · `_hold_at` `:867` · law
+`blueboat_control/src/_custom_libraries/loiter.py`
 
-Active whenever `/blueboat/manual_target ≠ [0,0]`, in **any** `controller_type`.
+Every held point, in **any** `controller_type`: a manual target (`/blueboat/manual_target ≠
+[0,0]`), the station's "hold where released" after the arrow keys, the replanner's
+awaiting-hold, the pinger hold, and a path reference that stands still (the end of a non-loop
+path until STOP RUN, `station_keeping`, a dwell). Its drive also brings the boat to a moving
+path reference further than `path_approach_distance` away before the path controller takes
+over (τ frozen meanwhile; MPC used to run straight at ±20 N from far away). A new distant point is first **driven to** (Rover GUIDED:
+forward, pivot in place when it is more than `loiter_pivot_angle` off the bow), then **held**
+(Rover LOITER): inside `loiter_radius` the boat brakes to a stop and **holds its heading**;
+pushed outside it drives back at `(d − R)·loiter_speed_gain`, reversing if the point is behind.
+The two loops (speed on the measured surge, yaw rate on the measured rate) write commanded
+Newtons through the uniform saturation. It replaced `manual_keep_location` (whose
+`manual_hold_*` / `manual_reacquire_radius` / `manual_brake_time` parameters are gone); why
+that law spun the boat on the point and drove it off: `.claude/src-thrust-detail.md`
+"Keep-location". One column for the boat and both simulations.
 
-**Pursuit (off station)**
+| Parameter | Default | ArduPilot | Effect |
+|---|---|---|---|
+| `loiter_radius` | 2.0 m | LOIT_RADIUS | Hold circle. Inside: drift allowed, heading held, stop. ↓ holds tighter; under ~1.5 m it sits inside GPS noise and the boat starts chasing it again (more yaw, spins come back). |
+| `loiter_speed_gain` | 0.5 1/s | LOIT_SPEED_GAIN | Return speed per metre outside R (and the final approach of a drive). |
+| `loiter_speed_max` | 1.0 m/s | WP_SPEED | Cap of every desired speed (drive and return). |
+| `loiter_type` | 0 | LOIT_TYPE | 0: point behind → reverse to it (heading kept); 1: always turn bow-first. |
+| `loiter_reverse_hysteresis` | 0.35 rad | — | The reverse decision switches at 90° ± this (no chatter at the beam). |
+| `loiter_arrive_radius` | 1.0 m | WP_RADIUS role | A drive ends (the hold starts) here, or when the point is passed. |
+| `loiter_pivot_angle` / `_exit_angle` | 1.05 / 0.35 rad | WP_PIVOT_ANGLE | Drive: turn in place beyond 60°, until within 20°. |
+| `loiter_accel_max` / `loiter_decel_max` | 0.5 / 0.5 m/s² | ATC_ACCEL_MAX / ATC_DECEL_MAX | Slew of the desired speed: how hard it speeds up and **brakes**. |
+| `loiter_stop_speed` | 0.1 m/s | ATC_STOP_SPEED | Below it, with a zero demand, zero surge (no hunting in the deadband). |
+| `loiter_speed_ff` | 20 N/(m/s)² | (cruise throttle) | Steady commanded surge `ff·u|u|` (identified plant). Field 2026-12-04: 40 N → 1.2 m/s, i.e. ~28; raise if the boat runs slow. |
+| `loiter_speed_kp` / `_ki` / `_imax` | 20 N/(m/s) / 5 / 10 N | ATC_SPEED_P/I | Speed loop. |
+| `loiter_ang_p` | 0.8 1/s | ATC_STR_ANG_P | Turn-rate demand per rad of heading error (ArduPilot's 2.0 is for a 50 Hz gyro; ours is 4 Hz odometry). |
+| `loiter_rate_max` / `loiter_rate_accel_max` | 0.6 rad/s / 1.5 rad/s² | ATC_STR_RAT_MAX / ATC_STR_ACC_MAX | Turn-rate limits. |
+| `loiter_rate_ff` | 11 N·m/(rad/s) | ATC_STR_RAT_FF | Steady commanded yaw moment per rad/s (identified 12.9; field ±5 N per side → 16 °/s gives 10.5). |
+| `loiter_rate_kp` / `_ki` / `_imax` | 10 / 4 / 4 N·m | ATC_STR_RAT_P/I | Rate loop. |
+| `path_approach_distance` | 5.0 m | — | Further than this from a moving path reference (a run started away from the path, "Continue Original Mission" far from where it paused): drive to it first, then path following. |
+
+**Gazebo, `sim_config:=field_equivalent`, calm, 2026-12-06** (`test/gazebo_hold.py`: a manual
+target 15 m behind-left, then holding; old = the law before, new = this one):
+
+| | old (PID / LoS / MPC) | new (PID / LoS / MPC) |
+|---|---|---|
+| drive: arrival within 1.5 m, peak speed (1 s), furthest from the point | 19.5–19.8 s, 1.28 m/s, 15.35 m (drove away first) | 19.5–19.8 s, 1.20 m/s, 15.00 m (pivoted first) |
+| hold: distance mean / max | 0.30 / 0.64 m | 0.87 / 1.35, 1.21 / 1.81, 0.38 / 0.54 m |
+| hold: yaw-rate rms, saturated, full-power spins | 0.6 °/s, 0 %, 0 % | 0.0 °/s, 0 %, 0 % |
+
+Gazebo's odometry has no position noise, so the old law's failure (steering at a point it sits on,
+`.claude/src-thrust-detail.md` "Keep-location") does not show here; that needs the noise and delay
+of `test/test_loiter.py` or the water. In calm water the new law stops inside the circle and
+creeps (no thrust once below `loiter_stop_speed`) until it reaches R, as ArduPilot's LOITER does.
+
+Offline check of a change before the water: `/usr/bin/python3 test/test_loiter.py --report`
+(identified plant ± its 95 % ends, deadband, 4 Hz odometry, noise, wind). In Gazebo:
+`python3 test/gazebo_hold.py`.
+
+**Field acceptance card** (score each from the launch log's per-tick `Target:` / `Thrust:` trace
+— the only record of a hold outside a run — with the metrics of the 2026-12-04 diagnosis:
+distance, share of full-power spins, share of both thrusters under 2 N):
+1. Arrow keys, release: holds ≥ 5 min, no spin, within `loiter_radius` + ~1 m in wind.
+2. Manual target 10 m **behind**: pivots, drives, stops near the point, no overshoot > R.
+3. E-STOP during a drive: thrust zero at once (N4 gate; unchanged).
+4. A run (MPC, then PID / LoS) started > 5 m from the path's start: pivots, drives to it, then
+   follows; no long straight run at ±20 N.
+5. The end of a non-loop path: held until STOP RUN, no spin.
+Log lines to expect: `Keep-location: driving to the point …`, `pivoting …`, `arrived … - holding,
+heading … deg`, `pushed … off - returning`, `Path reference … m away … driving to it`, `Path
+reference reached: … path following resumes`.
+
+> **2026-10-27 retune (path following):** real-boat PID `outer_gains_x` kp 3.0 → 3.5,
+> `outer_gains_psi` kp 3.0 → 3.3; LoS `los_ku` 20 → 30, `los_kpsi` 10 → 4.5 (not split, so
+> simulation too; the same day's `manual_reacquire_radius` 2.0 → 1.5 m went with the old hold
+> law). Simulation PID since: `outer_gains_x` kp 6.0 → 8.0, `inner_gains_u` kp 2.0 → 2.5.
+> **No MPC parameter was touched.**
+
+**Pinger branch** (`use_pinger:=True`, `LoS`): the pursuit law `solve_LoS` (a stale estimate
+holds through §4's keep-location):
+
+📍 `blueboat_control/src/master_control.py:518` · law `:1192`
 
 | Parameter | Default real / sim | Effect |
 |---|---|---|
 | `point_k_v` | 0.15 / 2.0 | Surge in `v = 5·ln(k_v·d + 1)`. |
-| `point_k_psi` | 100.0 / 60.0 | Yaw rate per rad of bearing; the pursuit differential is `±0.295·yaw_rate` (only the keep-location hold uses `±0.295·yaw_rate/2`, halved 2026-10-27 — see the note under keep-location). |
+| `point_k_psi` | 100.0 / 60.0 | Yaw rate per rad of bearing; differential `±0.295·yaw_rate`. |
 | `min_thrust` | 2.0 N | Breakaway floor, faded over `hold_radius`, killed by `cos(bearing)`. |
-
-**Keep-location (on station)**
-
-> Arriving at a manual target is not a stop: the boat parks and answers drift. Two rings with
-> hysteresis — come inside `manual_hold_radius` and it holds; get pushed past
-> `manual_reacquire_radius` and it drives back. **Unlike LoS above, this law writes Newtons
-> straight to the thrusters** (no speed loop, no allocator): `manual_hold_kx` is force per metre
-> of gap outside the hold ring (0.5 m out → 4 N on the real boat) and `manual_hold_umax` caps
-> it. So do not copy values between `los_hold_kx` (m/s per metre) and `manual_hold_kx` (N per
-> metre). Yaw is untouched — only the forward push is replaced.
-
-| Parameter | Default real / sim | Effect |
-|---|---|---|
-| `manual_hold_radius` | 1.0 m | Arrive inside → hold; also the gap origin. **`<= 0` disables the hold** (pursuit-only, as before). |
-| `manual_reacquire_radius` | 1.5 m (was 2.0 until 2026-10-27) | Pushed beyond → resume pursuit. The gap to the above is the anti-toggle hysteresis. |
-| `manual_hold_kx` | 8.0 / 15.0 | Hold surge in **Newtons per metre** of gap (≠ `los_hold_kx`, which is m/s). |
-| `manual_hold_umax` | derived `kx·(reacq − hold)` = 4 / 7.5 N (was 8 / 15 with the 2.0 m radius) | Cap. Leave it derived, so retuning a radius cannot break the handover. |
-| `manual_brake_time` | 1.0 s | Reverse pulse on each **fresh** arrival; a repeated target does not re-arm it. |
-
-> **Yaw differential halved (2026-10-27) — keep-location hold only.** `manual_keep_location`
-> (on station at a manual target, and the replanner run's awaiting-path hold) now returns
-> `[v_hold ± 0.295·yaw_rate/2]` instead of `[v_hold ± 0.295·yaw_rate]`, to stop the bow hunting.
-> The manual-target **pursuit** law and the **pinger** law in `solve_LoS` still return
-> `[v ± 0.295·yaw_rate]` (`master_control.py`, `solve_LoS`; corrected 2026-11-03 against the
-> code, which never halved them). Inside the hold `point_k_psi` therefore acts at half strength;
-> off station it acts at full strength. Path following
-> (PID / LoS / MPC) goes through the allocator and is unaffected. This is **real and simulation
-> alike** (no split).
-
-> **2026-10-27 retune:** real-boat PID `outer_gains_x` kp 3.0 → 3.5, `outer_gains_psi` kp
-> 3.0 → 3.3; LoS `los_ku` 20 → 30, `los_kpsi` 10 → 4.5 and `manual_reacquire_radius`
-> 2.0 → 1.5 m (these three are not split, so simulation too). Simulation PID since:
-> `outer_gains_x` kp 6.0 → 8.0, `inner_gains_u` kp 2.0 → 2.5. **No MPC parameter was touched.**
-
-**Pinger branch** (`use_pinger:=True`, `LoS`) uses the same pursuit law but no hold:
-
-📍 `blueboat_control/src/master_control.py:519`
-
-| Parameter | Default real / sim | Effect |
-|---|---|---|
 | `safety_distance` | **−1.0** / 1.0 | Arrival range: reverse 1 s then **zero thrust for the rest of the run**. Negative disables it, which is the real-boat default. |
 
 With `PID` + pinger, the §1 gains apply in a zeroed body frame.
@@ -183,71 +216,72 @@ With `PID` + pinger, the §1 gains apply in a zeroed body frame.
 | MPC pinned on ±20 N | MPC | `mpc_R_diag` ↑ (0.015 → 0.05 → 0.10), check `mpc_model` |
 | MPC solve FAILED in `/rosout` | MPC | `mpc_qp_iter_max` = 0, `mpc_horizon` ↓, `mpc_R_diag` ↑ |
 | MPC solve-time warnings | MPC | `mpc_horizon` ↓ with `mpc_time` (keep `mpc_time/N` ≈ 0.2 s) |
-| Commanded forward, does not move | manual / pinger | check `min_thrust` = 2.0 — the 0–2 N band is inside the ESC deadband |
-| Hunts around a manual target | manual | `manual_hold_radius` ↑, `manual_hold_kx` ↓ |
-| Blown off a manual target | manual | `manual_hold_kx` + `manual_hold_umax` ↑, `manual_reacquire_radius` ↓ |
-| Toggles hold ↔ pursuit | manual | widen `manual_reacquire_radius` − `manual_hold_radius` |
+| Commanded forward, does not move | pinger | check `min_thrust` = 2.0 — the 0–2 N band is inside the ESC deadband |
+| Yaw oscillates while holding | keep-location | `loiter_ang_p` ↓, `loiter_rate_kp` ↓ |
+| Turns too slowly / never settles its heading | keep-location | `loiter_rate_ff` ↑, `loiter_rate_ki` ↑ |
+| Sits at the circle edge in wind | keep-location | `loiter_radius` ↓ (not below ~1.5 m), `loiter_speed_ki` ↑ |
+| Drives to a target too slowly / too fast | keep-location | `loiter_speed_max`; slow at a steady speed: `loiter_speed_ff` ↑ |
+| Overshoots a target or brakes late | keep-location | `loiter_decel_max` ↓ (earlier, gentler stop), `loiter_speed_kp` ↑ |
+| Runs straight / circles when started far from the path | any | `path_approach_distance` ↓ (the drive to the reference takes over sooner) |
 | Stops dead at the pinger | pinger | `safety_distance` = −1.0 |
 | Cannot hold on `station_keeping` | PID / LoS | `hold_speed` above the authored speed, then `los_hold_kx`/`umax` or `outer_gains_x` |
 
 ## Pinger filter
 
-`pinger_estimator` estimates the pinger's WORLD position from the Water Linked fixes: each fix is placed
-with the boat pose of the moment it was measured, wild fixes are believed less or ignored, and the
-estimate holds still between fixes. It works out of the box: every value below has a default taken from
-the October 2026 recordings. Change one only when you see the symptom given for it.
+`pinger_estimator` turns the Water Linked fixes into the pinger's world position: each fix is placed
+with the boat's pose at the moment it was measured, wild fixes are believed less or ignored, and the
+estimate holds still between fixes. Its geometry, delay, accepted fixes and noise are **calibrated**
+([docs/PINGER_CALIBRATION.md](docs/PINGER_CALIBRATION.md), 2026-12-04): do not change those values
+unless the hardware changed.
 
+### For the brush robot
 
+Use the preset **`slow_rov`**, i.e. the defaults of `config/pinger_filter.yaml`. On the brush-robot
+run of 2026-12-04 (20 min, robot 4–12 m from a slow boat), this set gave:
 
-Columns: line in the tuning file · default and its line in `config/pinger_filter.yaml`.
+| | Result | How it was measured |
+|---|---|---|
+| Jitter when the robot stands still | 0.8 m | spread of the estimate while the robot was still (real run) |
+| Lag while it moves | 2.9 s, about 0.6 m at 0.2 m/s | motion injected into the real fixes (the robot logged no position) |
+| Robot picked up and moved 15 m | caught in 4.4 s (4.9 s at most), no false jump in 20 min | replay with the move injected |
+| Mean NIS, fixes down-weighted / set aside | 2.3, 1.8 % / 2.1 % | live, the run's bag |
+| Stale | only during a 46 s loss of the boat's odometry (telemetry), back on the first fix | live |
 
-**Geometry: check once, again after moving the Water Linked antenna**
+The crew changed nothing by hand during the robot run: this set was in force for all of it.
 
-| Value | Tuning line | Default (line) | What it is | When to change |
-|---|---|---|---|---|
-| `y_sign` | 9 | `1` (50) | Left/right of the antenna: +1 as installed, −1 mirrored | Only if a pinger on the boat's left is drawn on its right. The October data say +1 |
-| `latency_s` | 8 | `1.5` s (42) | How old a fix is when it arrives (acoustic travel + the unit's processing); the fix is placed with the boat pose of that moment | A still pinger smears into an arc while the boat turns, or sits ahead of / behind its true place along the boat's travel (ahead: raise, behind: lower). Steps of 0.2 s |
-| `mount_yaw_deg` | 11 | `0.0` ° (66) | Rotation of the antenna's forward axis against the bow, counter-clockwise positive | Only after remounting the antenna rotated, or if circling a still pinger draws a ring around it instead of a cloud |
-| `lever_x_m` | 12 | `0.0` m (74) | How far forward of the boat's position point the antenna's reference point is | When you have measured it (Water Linked receiver layout). The error it causes is at most that distance, under 1 m: low priority |
-| `lever_y_m` | 13 | `0.0` m (82) | Same, to the left | Same |
+### If something looks wrong
 
-**Smoothing: by eye, any time**
+Only these settings depend on the robot. Change one step at a time, in the station (below).
 
-| Value | Tuning line | Default (line) | What it is | When to change |
-|---|---|---|---|---|
-| `sigma_bearing_deg` | 28 | `12.0` ° (178) | How noisy one fix's direction is assumed to be. The main smoothing knob | Jitters while the robot is still: raise (15–20). Lags behind a robot you see moving: lower (8–10). Field data: 13–17° |
-| `sigma_a` | 21 | `0.02` m/s² (129) | How quickly the robot may change speed or direction | Overshoots or cuts the robot's turns: raise. Wanders while the robot is still: lower |
-| `v_max` | 22 | `0.5` m/s (137) | The fastest the estimate may move | Set it a little above the robot's real top speed (brush robot 0.1–0.3 m/s). A faster robot: raise it, or the estimate falls behind |
-| `range_k` | 27 | `0.2` (170) | Distance error per metre of range (0.2 = 20 %) | Far fixes jump towards / away from the boat: raise |
-| `preset` | 4 | `slow_rov` | A starting set: `slow_rov` (a moving robot) or `static_target` (a pinger on a fixed object: position only, the steadiest) | The pinger is on something that does not move: `static_target` |
-
-**Wild fixes and jumps**
-
-| Value | Tuning line | Default (line) | What it is | When to change |
-|---|---|---|---|---|
-| `gate_soft` | 34 | `5.99` (217) | How far (statistically) a fix may land from the estimate before it is believed less; 5.99 lets 95 % of good fixes through | Many wild fixes (walls, a hull, multipath): lower. The estimate refuses to follow a real move: raise |
-| `reinit_radius_m` | 42 | `2.0` m (274) | How close together the doubted fixes must be to make the estimate jump to them | The robot was picked up and put down and the estimate crawls after it: raise to 5–8 m (2 m rarely agrees with field-level noise) |
-| `reinit_n` | 41 | `4` (266) | How many doubted fixes in a row make it jump | It jumps on short bursts of wild fixes: raise |
-
-**Which fixes count, and when to give up**
-
-| Value | Tuning line | Default (line) | What it is | When to change |
-|---|---|---|---|---|
-| `max_range_m` | 16 | `60.0` m (99) | Fixes farther than this are ignored | In a pool: the pool's size, so impossible far-off fixes are dropped |
-| `min_receivers` | 18 | `3` (113) | Fixes heard by fewer receivers are ignored | Only if most fixes are refused with a "valid receivers" reason (`ros2 topic echo /blueboat/pinger/fix`, fields `decision` / `reason`; also in the run bag) |
-| `require_position_valid` | 17 | `true` (107) | Ignore fixes the unit itself flags invalid | Only if most fixes are refused with reason "position_valid=false" (same topic) |
-| `coast_after_s` | 45 | `2.0` s (291) | No new fix for this long: status `coasting` (still followed) | Rarely; it only changes what the panel shows |
-| `stale_timeout_s` | 46 | `6.0` s (299) | No new fix for this long: status `stale`, Follow mode holds the boat in place | The boat stops during short USBL dropouts: raise. It keeps driving to an out-of-date position: lower |
-
-Every other parameter in the file is listed there with its range and effect; the defaults are right for
-the BlueBoat as built.
-
-**Not in the tuning file**
-
-| What | File and line | What it is | When to change |
+| Symptom | Setting | Change | What it did on the brush-robot data |
 |---|---|---|---|
-| `pinger_source` | `blueboat_control/launch/BlueBoat_launch.py:18` (`filter`); or `pinger_source:=legacy` on the launch line | What Follow mode steers to: the filter, or the old v1.1 pinger | Fallback only, if the filter misbehaves in the field |
-| `pinger_preset` | `BlueBoat_launch.py:19` (`slow_rov`) | The preset when the tuning file names none | Prefer `preset:` in the tuning file (line 4), which wins |
-| `pinger_filter_yaml` | `BlueBoat_launch.py:20` | Path of the tuning file (`''`: no live tuning) | To keep several tuning files (one per robot or site) |
-| `pinger_stale_timeout` | `blueboat_control/src/master_control.py:137` (`3.0` s), then `colcon build` | Follow mode also holds when no estimate *message* has arrived for this long | Only if the network drops messages between the nodes; it is not about USBL fixes |
+| The pinger visibly trails the moving robot | `sigma_a` | 0.02 → 0.05 | lag 2.9 → 1.4 s, jitter 0.8 → 1.05 m. At 0.2 m/s the total error rises (1.10 → 1.21 m RMS), so only if the lag is what matters |
+| The pinger wanders while the robot stands still | `sigma_a` | 0.02 → 0.01 | jitter 0.8 → 0.65 m, lag 2.9 → 5.5 s |
+| The pinger jumps to a wrong place and comes back (echoes off a wall) | `reinit_n` | 6 → 8 | a real 15 m move then takes 5.7 s instead of 4.4 s; no false jump with 6 either |
+| The robot was moved and the pinger is slow to follow | `reinit_n` | keep 6 | lowering gains little and brings false jumps: 5 caught a move in 3.9 s, 4 in 2.9 s, but each jumped falsely once in 20 min, and 3 five times |
+| The pinger is on a fixed object, not the robot | preset | `static_target` | for the moving robot `static` lagged 18.5 s and jumped falsely 6 times: never for the robot |
 
+If the status goes **stale while fixes keep arriving**, the boat's odometry stopped (telemetry link),
+which no filter setting changes.
+
+### How to apply
+
+- **In the station:** **Update Mission → Pinger filter →** a preset, or **Advanced…** → the **Field
+  tuning** tab (the two settings above), or **Load YAML…** a saved set → **OK → Apply to next run**.
+- **Every Update Mission sends the whole set shown in the station's dialog.** It replaces the set of
+  the tuning file (`~/.config/blueboat_control/pinger_tuning.yaml`).
+- **Saving or touching the tuning file reloads it.** Between Update Mission and START RUN that blocks
+  START RUN ("pinger filter configuration not applied yet") until the next Update Mission.
+- **Never choose a custom filter in the Launch dialog.** The estimator then watches the station's
+  `last_launch.yaml` instead of the tuning file. Launch with the preset; customise in Update Mission.
+- **After rebuilding Control with new defaults, restart the station.** It keeps the session's last
+  set in memory and would send the old values as `custom`.
+
+### Not in the tuning file
+
+| What | Where | What it is | When to change |
+|---|---|---|---|
+| `pinger_source` | `BlueBoat_launch.py` argument (`filter`), or the station's Pinger source | What Follow mode steers to: the filter, or the old v1.1 pinger | Fallback only, if the filter misbehaves in the field |
+| `pinger_preset` | `BlueBoat_launch.py` argument (`slow_rov`) | The preset when the tuning file names none | Prefer the station's preset |
+| `pinger_filter_yaml` | `BlueBoat_launch.py` argument | Path of the tuning file (`''`: no live tuning) | To keep several tuning files (one per robot or site) |
+| `pinger_stale_timeout` | `master_control` parameter (3.0 s) | Follow mode also holds when no estimate *message* has arrived for this long | Only if the network drops messages between the nodes; it is not about USBL fixes |

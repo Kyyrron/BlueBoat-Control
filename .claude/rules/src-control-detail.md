@@ -8,7 +8,6 @@ paths:
 ---
 # Measurements and derivations behind the control architecture (§4 detail)
 
-*Loaded automatically when a matching file is read or edited. The text below is `.claude/src-control-detail.md`*
-*(imported), the detail that this repository's `.claude/CLAUDE.md` summarises.*
-
-@../src-control-detail.md
+**Read `.claude/src-control-detail.md` before relying on or changing anything this rule's paths cover**: it is the detail
+that this repository's `.claude/CLAUDE.md` summarises. Not imported here: an `@` import in a path-scoped rule
+loads its file into every session whatever the paths say (observed 2026-12-06).

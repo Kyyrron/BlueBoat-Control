@@ -9,7 +9,6 @@ paths:
 ---
 # Control architecture and the thrust path (§4–§5)
 
-*Loaded automatically when a matching file is read or edited. The text below is `.claude/control-architecture.md`*
-*(imported), the detail that this repository's `.claude/CLAUDE.md` summarises.*
-
-@../control-architecture.md
+**Read `.claude/control-architecture.md` before relying on or changing anything this rule's paths cover**: it is the detail
+that this repository's `.claude/CLAUDE.md` summarises. Not imported here: an `@` import in a path-scoped rule
+loads its file into every session whatever the paths say (observed 2026-12-06).

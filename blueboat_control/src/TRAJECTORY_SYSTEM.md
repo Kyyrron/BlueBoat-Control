@@ -164,7 +164,9 @@ Evaluation is a binary search plus linear interpolation
 the short way around the circle. Two edge rules:
 
 * **past the end** → clamps to the last sample, position **and heading** (the boat holds the
-  final pose until STOP RUN: MPC regulates to it, PID/LoS engage the station-keeping hold),
+  final pose until STOP RUN, held by keep-location (`loiter.py`, a port of ArduPilot Rover's
+  LOITER) whatever the controller, since 2026-12-06; before, MPC regulated to it and PID/LoS
+  engaged their station-keeping gate),
   unless `loop: true`, in which case `t` wraps modulo the duration and the path repeats forever.
   `path_generation` publishes the served file's `duration_s` and `loop` on `/blueboat/path_info`
   and `master_control` reports `path_complete` (run state, path progress) once `tau` passes the
@@ -365,9 +367,9 @@ Path following is not always in charge. Priority order in
 1. **Manual target** (`/blueboat/manual_target`, from the visualisation app) — point LoS in
    the body frame. **τ is frozen while this is active** (`_mission_reference_step`, `overridden`),
    so when you release manual control the mission resumes exactly where it left off. Nice
-   detail. Once the target is reached the boat **holds** it rather than stopping on it
-   (`manual_keep_location`), so a current cannot carry it away while
-   the operator decides what to do next.
+   detail. The point is driven to and then **held** by the keep-location law, a port of
+   ArduPilot Rover's LOITER (`_hold_at` → `loiter.py`, 2026-12-06), so a current cannot carry
+   the boat away while the operator decides what to do next.
 2. **Pinger** (`use_pinger:=True`) — chases acoustic coordinates; `path_generation` isn't
    even launched in that mode (except in a run session, below).
 3. **Path following** — the subject of this document.
@@ -460,7 +462,7 @@ re-requested — what picks up a mission deployed or edited after launch).
 | "Nothing to target yet." forever | `/path_request` service down. A bad `trajectory:=` name is no longer a cause — it is refused at launch with a FATAL naming the valid set |
 | Boat sits still, mission never starts | τ frozen → `e_along` ≥ 3 m. Check the trajectory's start offset (§3) |
 | Boat drifts off during station-keeping | Check `hold_speed` was not launched at 0, which disables the zero-authored-speed hold in both controllers |
-| Boat drifts off a reached **manual** target | Check `manual_hold_radius` was not launched at 0, which disables the keep-location hold and restores the old abandon-on-arrival behaviour |
+| Boat drifts off a reached **manual** target | By design it may drift inside `loiter_radius` (2 m, Rover LOITER) and drives back from its edge; in a steady wind it sits near the circle. Tighter: `loiter_radius` ↓ (not below ~1.5 m), `FIELD_TUNING.md` §4 |
 | Target jumps somewhere far away every few ticks, on every controller | **Two `/path_request` servers** — a second mission launch that was never shut down. Since 2026-09-03 the second `path_generation` refuses to start, and `master_control` rejects any response that does not answer its own request and logs an error naming both servers. On an older build, check `ros2 node list` for two `path_generation` entries. The station's LIVE DISTANCE plot renders the tick-by-tick alternation as a square wave because it decimates by stride |
 | `Path window stale (…) - holding tau` in the log | The path server stopped answering. `tau` is deliberately frozen rather than advanced against a window that is no longer a reference, so the boat holds the last good target instead of running open loop |
 | RViz shows nothing / one dot | The path is re-requested every `refresh_period`, so check `path_generation` is up and, for a `from_yaml` mission, that the file has been deployed |

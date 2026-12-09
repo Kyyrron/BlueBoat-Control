@@ -197,7 +197,9 @@ adds no surge, sway or yaw damping (`sea/hull.py`, `docs/sea_state_model.md`), s
 | MPC model | m 16.01, iz 5.64, a (−26.77, −7.55, −21.77), d (−29.34, −51.54, −44.65) | secant of the BlueROV2 plant | in tree since the beginning, provenance unknown [DOC] |
 | MPC horizon / time / R / Q | 15 / 2.5 s / 0.015 / (50, 50, 30, 1, 1, 1) | 30 / 6.0 s / 0.10 / same | as flown |
 | Thrust limit | 20 N | 20 N | — |
-| Point laws (`point_k_v`, `point_k_psi`, `safety_distance`, `manual_hold_kx`, manual surge law) | 0.15, 100, −1, 8, 10·ln | 2.0, 60, 1, 15, 7·ln | field |
+| Pinger pursuit (`point_k_v`, `point_k_psi`, `safety_distance`) | 0.15, 100, −1 | 2.0, 60, 1 | field |
+| Path approach (`path_approach_distance`, 2026-12-06) | 5.0 m | same | beyond the 2–3 m from which every controller was seen to converge, below the 9–12 m field starts at which MPC saturated on its way [`test/test_path_approach.py`] |
+| Keep-location (`loiter_*`, `loiter.py`, 2026-12-06; replaced `manual_hold_kx` and the manual surge law) | radius 2.0 m, speed gain 0.5 1/s, speed max 1.0 m/s, type 0; speed ff 20 N/(m/s)², kp 20, ki 5; heading P 0.8 1/s, rate max 0.6 rad/s, rate ff 11 N·m/(rad/s), kp 10, ki 4 | same (one column) | ArduPilot Rover LOITER defaults where they exist; ff from the identified plant's steady state (speed 20.2 N at 1 m/s; yaw `Nr/κ` = 12.9) cross-checked on the 2026-12-04 bag; loop gains for 4 Hz odometry [`test/test_loiter.py`] |
 
 Per-day gains for re-flying field runs: `blueboat_control/config/field_runs/` (index in its `README.md`).
 
@@ -223,29 +225,33 @@ straight lines both ends hold 1.0 m/s (20 N of the 40 N available); the differen
 The PID with the real gains does not complete this 1.0 m/s route within 1350 s on any of the three plants (it
 falls behind its target by 1.5–2.7 m); the field PID runs were flown on 0.5 m/s routes.
 
-## 9. Pinger filter (`pinger_estimator`, 2026-11-24)
+## 9. Pinger filter (`pinger_estimator`, 2026-11-24; calibrated 2026-12-04)
 
 Every parameter (unit, default, range, what it does) is in `blueboat_control/config/pinger_filter.yaml`;
-this table gives where the main values come from. "Provisional" = to be re-fitted by the live field
-calibration (`FIELD_TUNING.md`, "Pinger filter"). Fixed in `pinger_filter.py`, not parameters: 30 s pose
-history, 0.5 s pose extrapolation, 2 s maximum odometry gap (odometry ran at 3.8–16 Hz in the field), 1 s
+this table gives where the main values come from. The defaults are the field calibration of 2026-12-04
+(`docs/PINGER_CALIBRATION.md`); before it they were the provisional October values (1.5 s, 0°, 12°, 0.2,
+reinit 4 / 2 m). Fixed in `pinger_filter.py`, not parameters: 30 s pose
+history, 0.5 s pose extrapolation, 2 s maximum odometry gap (odometry ran at 3–30 Hz in the field), 1 s
 estimate heartbeat, 60 s statistics window.
 
 | Parameter | `slow_rov` value | Origin | Interval / note |
 |---|---|---|---|
-| `latency_s` | 1.5 s | pooled local consistency of raw fixes on 20 pool bags (flat 1.0–1.75 s); literature 1.5 s | **provisional**; WL filtered lags ≥ 1 s more |
-| `y_sign` | +1 | world consistency (flip worse on 19/20 runs), pool outline (14/20) | **provisional** until a still-pinger run |
-| `mount_yaw_deg` | 0° | per-run regression −9…+9° | not identifiable on a moving target; **provisional** |
-| `lever_x_m`, `lever_y_m` | 0 | unknown (4 receivers at the boat's corners, reference point unknown) | **provisional** |
-| `sigma_bearing_deg` | 12° | tuning sweep (flat 10–14°); field residual 13–17° median | spec 1° |
-| `range_k` | 0.2 | tuning sweep; along-range residual ≈ 20 % of range | spec 0.002 |
-| `sigma_a` | 0.02 m/s² | tuning sweep (0.02–0.03) | crawler 0.1–0.3 m/s |
-| `v_max` | 0.5 m/s | owner: the brush robot crawls at 0.1–0.3 m/s | `static_target`: 0 |
-| `gate_soft`, `gate_hard` | 5.99, 18.42 | χ²₂ 95 %, 99.99 % | |
-| `v_hard` | 1.5 m/s | no effect in the sweep (1.0–3.0) | |
-| `init_n`, `init_radius_m` | 3, 3 m | design | `static_target`: radius 5 m |
-| `reinit_n`, `reinit_radius_m`, `reinit_window_s` | 4, 2 m, 6 s | A1: a 15 m relocation is re-acquired in 4 fixes | |
-| `coast_after_s`, `stale_timeout_s` | 2 s, 6 s | device ~1.6 fixes/s; dropouts | |
+| `latency_s` | 0.81 s | fit on a circle + a figure eight beside a still pinger (2026-12-04) | ± 0.07 s; alone 0.83 / 0.77 s; WL filtered lags ≥ 1 s more |
+| `y_sign` | +1 | same fit: the mirror fits 4.2× worse | |
+| `mount_yaw_deg` | −11° | same fit | ± 6° (runs alone −13 / −5°) |
+| `lever_x_m`, `lever_y_m` | 0 | receivers at the boat's centre; a fitted lever gave no better fit | |
+| `range_floor_m`, `range_k` | 1.0 m, 0.04 | measured 0.64 m flat to 30 m; inflated for correlated fixes (lag-1 0.73); 0.04 for 30–80 m | spec 0.1 m, 0.002 |
+| `sigma_bearing_deg` | 28° | measured 12.9° × about 2.2 (correlated fixes: with 13° NIS 7–29 and false jumps) | spec 1° |
+| `sigma_heading_deg`, `sigma_time_s` | 4°, 0.2 s | mount spread between runs; delay jitter not measurable (< 0.22 s) | |
+| `use_wl_std` | false | Water Linked's `std` ≈ 3× the error, does not rank it | |
+| `max_range_m` | 90 m | good fixes to 83 m in a harbour | per site |
+| `sigma_a` | 0.02 m/s² | brush robot: smallest RMS error at 0.2 m/s (1.10 m; lag 2.9 s, jitter 0.8 m), injected motion on the real fixes | 0.01: lag 5.5 s; 0.05: jitter 1.05 m |
+| `v_max` | 0.5 m/s | owner: the brush robot crawls at 0.1–0.3 m/s; 0.3 = 0.5 on the field data | `static_target`: 0 |
+| `gate_soft`, `gate_hard` | 5.99, 18.42 | χ²₂ 95 %, 99.99 %; 3 jumped falsely on the brush data | |
+| `v_hard` | 1.5 m/s | no effect at the brush robot's speeds (0.5–5 equal) | faster vehicles |
+| `init_n`, `init_radius_m` | 3, 3 m | design; no effect in the field data | `static_target`: radius 5 m |
+| `reinit_n`, `reinit_radius_m`, `reinit_window_s` | 6, 6 m, 6 s | brush robot: a 15 m move caught in 4.4 s; reinit_n 5 and 4 jumped falsely; 4 m slow at 22 m | |
+| `coast_after_s`, `stale_timeout_s` | 2 s, 6 s | device ~1.6 fixes/s; dropout replays 2.1 / 6.1 s | |
 | `pinger_stale_timeout` (`master_control`) | 3 s | 3 × the 1 s estimate heartbeat | follow mode holds beyond it |
 | `raw_rate_hz`, `full_rate_hz` (`uwgps_log`) | 4 Hz, 2 Hz | the legacy packet stays on its 2 Hz cycle | device ≥ 1.7 Hz |
 | `connect_timeout_s`, `read_timeout_s` (`uwgps_log`) | 0.25 s, 0.4 s | one cycle median 30 ms, p95 0.1–1.0 s; one 103 s hang without a timeout | |

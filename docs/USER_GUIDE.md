@@ -71,7 +71,7 @@ ros2 topic pub --once /blueboat/input_str std_msgs/msg/String "data: <command>"
 | `override` | Sends thrust straight to the motors. The hand (Xbox) controller no longer works. |
 | `default` | Restores the normal motor mapping. **Send it before closing a launch.** |
 | `move <left> <right> <seconds>` | Applies these two thrusts for that time (only without a controller). |
-| `arm` / `disarm` / `rearm` | Arms or disarms the autopilot; `rearm` retries the arming sequence. |
+| `arm` / `disarm` / `rearm` | Arms or disarms the autopilot; `rearm` retries the arming sequence (also during a run; release the E-STOP first). |
 | `manual` | Puts the autopilot in MANUAL mode. |
 
 ## 3. Launch arguments
@@ -145,8 +145,8 @@ the trimmed run to `~/ros2_ws/data/Processed_Robot_data/`. No ROS needed. Detail
 
 - The thrust columns of the manual-target and pinger modes are not calibrated newtons. Compare
   them within one run only.
-- The pinger filter's latency (1.5 s) and frame mapping are provisional: no recorded run had a
-  still pinger. Calibrate them live in the field first ([FIELD_TUNING.md](../FIELD_TUNING.md), "Pinger filter").
+- The pinger filter's shown 95 % radius is optimistic by about ×1.5–2: on the 2026-12-04 check run a
+  slow 2–4 m offset remained ([PINGER_CALIBRATION.md](PINGER_CALIBRATION.md)).
 - The live path update is tested in Gazebo only. Its first water test follows
   [PATH_UPDATE_REAL_WATER_TEST.md](PATH_UPDATE_REAL_WATER_TEST.md).
 - Simulated MPC turns less and simulated LoS turns more than the real boat. Simulated results are
@@ -174,6 +174,17 @@ BlueBoat-Control/
 
 The Water Linked pinger is handled by its own node, `pinger_estimator`, in every real launch.
 
+**Calibrated on 2026-12-04** (a harbour day, the pinger still on a quay wall, the boat beside it), and
+the defaults of `blueboat_control/config/pinger_filter.yaml` are the result:
+- **Fix delay:** 0.81 s.
+- **Antenna rotation:** −11°, left/right +1.
+- **Fix noise:** 13° and 0.64 m measured, inflated for correlated fixes.
+- **Water Linked's own error estimate:** ignored.
+- **The brush robot's settings.**
+
+Record and how to redo it: [PINGER_CALIBRATION.md](PINGER_CALIBRATION.md). What to change for the brush
+robot: [FIELD_TUNING.md](../FIELD_TUNING.md), "Pinger filter".
+
 **Modes** (`pinger_mode`, or per run in the station's dialogs):
 
 | Mode | What the boat does |
@@ -191,6 +202,7 @@ in turns, to the side, because it applies a 1.5–2.5 s old fix at the current p
 `~/.config/blueboat_control/pinger_tuning.yaml`, created on first launch with every parameter listed
 (commented out, with its range and what raising or lowering it does). Uncomment a line, change the
 value and save: the filter applies it within a second and keeps its estimate. A wrong value is refused
-and the log says why. The station's pinger filter dialog sets the values at each run start. Every
-parameter: `blueboat_control/config/pinger_filter.yaml`; symptom → knob and the field calibration:
-[FIELD_TUNING.md](../FIELD_TUNING.md) ("Pinger filter").
+and the log says why. The station's pinger filter dialog sends its whole set at every Update Mission,
+which replaces the tuning file's set. Every parameter: `blueboat_control/config/pinger_filter.yaml`;
+symptom → setting for the brush robot: [FIELD_TUNING.md](../FIELD_TUNING.md) ("Pinger filter"); the
+calibration: [PINGER_CALIBRATION.md](PINGER_CALIBRATION.md).

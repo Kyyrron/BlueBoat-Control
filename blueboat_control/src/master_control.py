@@ -22,7 +22,7 @@
 #   2. TUNING KNOBS        _declare_tuning_parameters   <-- gains live here
 #   3. THE CONTROL LOOP    timer_callback               <-- start reading here
 #   4. GUIDANCE            path governor, accept_path, los_guidance, solve_LoS,
-#                          manual_keep_location
+#                          _hold_at (keep-location: _custom_libraries/loiter.py)
 #   5. CALLBACKS/HELPERS   telemetry callbacks, publish_thrust, save_monitoring
 #   6. RUN SESSION         run_command_callback ... _publish_run_state
 #   7. LIVE PATH UPDATE    _init_path_update ... publish_path_progress
@@ -58,6 +58,7 @@ import path_stamp as ps         # /path_request response tag (ROS-free)
 import thrust_limits as tl      # uniform thrust saturation (ROS-free)
 import path_update as pu        # live path update core (ROS-free)
 import robot_log_schema as rls  # pinger modes: one resolver with robot_interface (ROS-free)
+import loiter as lt             # keep-location, ArduPilot Rover LOITER port (ROS-free)
 
 # Statuses of /blueboat/pinger/estimate the follow law may steer to.
 PINGER_CHASE_STATUSES = ('tracking', 'coasting')
@@ -84,9 +85,13 @@ def _run_config_problem(ctype, mode, has_path, path_source):
     return None
 
 
+# Thruster moment arm (half the 0.59 m track): allocation and keep-location.
+ALLOCATION_ARM = 0.59/2
+
+
 def _allocation_matrix():
     """B of the two-thruster allocation: [surge, sway, yaw] = B @ [right, left]."""
-    radius = 0.59/2
+    radius = ALLOCATION_ARM
     return np.array([[1.        ,1.],
                      [0.        ,0.],
                      [radius,-radius]])
@@ -104,6 +109,16 @@ def _reference_pose(path):
     q = pose.orientation
     psi = R.from_quat([q.x, q.y, q.z, q.w]).as_euler('xyz')[2]
     return [pose.position.x, pose.position.y, psi]
+
+
+def _reference_stationary(path):
+    """Does the whole reference window stand still? The end of a non-loop path
+    (every pose clamped to the last one), the `station_keeping` shape, a dwell.
+    Every moving library shape moves from its first sample (checked 2026-12-06),
+    and a clamped window repeats one float exactly, hence the tight bound."""
+    p0 = path.poses[0].pose.position
+    return all(abs(p.pose.position.x - p0.x) <= 1e-6 and abs(p.pose.position.y - p0.y) <= 1e-6
+               for p in path.poses)
 
 
 class Controller(Node):
@@ -218,15 +233,15 @@ class Controller(Node):
         self.stopping_sequence = False
         self.stopping_time = None
 
-        # Manual-target keep-location state (manual_keep_location), separate
-        # from the pinger latch so the two point modes cannot mute each other.
-        #   manual_hold        - holding station on a reached target
-        #   manual_brake_t0    - start of the arrival reverse pulse
-        #   manual_hold_target - the target the state refers to, so a repeat of
-        #                        the same target does not re-arm the pulse
-        self.manual_hold = False
-        self.manual_brake_t0 = None
-        self.manual_hold_target = None
+        # Keep-location (every held point: manual target, hold after the arrow
+        # keys, replanner awaiting-hold, pinger hold). One Loiter, keyed by the
+        # point it holds; restarted after any tick that held nothing.
+        self.loiter = lt.Loiter(self.dt, self.thrust_limit, ALLOCATION_ARM,
+                                **self.loiter_params)
+        self.loiter_last_time = None
+        # Path approach: far from a moving reference, the keep-location drive
+        # brings the boat to it (tau frozen) before the path controller resumes.
+        self.path_approach = False
 
         self.monitoring = [list(NPY_HEADER)]
         self.monitoring_saved_rows = 0
@@ -512,27 +527,47 @@ class Controller(Node):
         self.los_hold_kx     = dbl('los_hold_kx', 1.0)
         self.los_hold_umax   = dbl('los_hold_umax', 0.8)
 
-        # -- point following (manual target and pinger; split sim/real) ------
+        # -- pinger pursuit (solve_LoS; split sim/real) -----------------------
         self.k_v   = dbl('point_k_v',   2.0  if self.tuning_sim else 0.15)
         self.k_psi = dbl('point_k_psi', 60.0 if self.tuning_sim else 100.0)
         # Pinger-branch arrival check only; negative disables it.
         self.safety_distance = dbl('safety_distance', 1.0 if self.tuning_sim else -1.0)
 
-        # -- manual-target keep-location hold (manual_keep_location) ---------
-        # On station inside manual_hold_radius, pursuit again beyond
-        # manual_reacquire_radius. kx is in N per metre (solve_LoS writes
-        # Newtons), chosen so the hold meets the pursuit law at the handover
-        # (8.00 vs 8.38 N real, 15.00 vs 15.42 N sim). manual_hold_radius <= 0
-        # disables the hold and restores the old arrival latch exactly.
-        self.manual_hold_radius      = dbl('manual_hold_radius', 1.0)
-        self.manual_reacquire_radius = dbl('manual_reacquire_radius', 1.5)
-        self.manual_hold_kx   = dbl('manual_hold_kx', 15.0 if self.tuning_sim else 8.0)
-        # Derived by default, so retuning a radius cannot break the handover.
-        self.manual_hold_umax = dbl(
-            'manual_hold_umax',
-            self.manual_hold_kx * max(0.0, self.manual_reacquire_radius
-                                           - self.manual_hold_radius))
-        self.manual_brake_time = dbl('manual_brake_time', 1.0)   # s of reverse on arrival
+        # -- keep-location: ArduPilot Rover LOITER port (loiter.py) ----------
+        # Every knob is loiter_<name>, default from loiter.DEFAULTS (meaning,
+        # units and the ArduPilot parameter each mirrors: loiter.py). One
+        # column for the boat and both simulations (2026-12-06).
+        D = lt.DEFAULTS
+        self.loiter_params = dict(
+            radius=dbl('loiter_radius', D['radius']),
+            speed_gain=dbl('loiter_speed_gain', D['speed_gain']),
+            speed_max=dbl('loiter_speed_max', D['speed_max']),
+            type=self._param('loiter_type', int(D['type'])).integer_value,
+            reverse_hysteresis=dbl('loiter_reverse_hysteresis', D['reverse_hysteresis']),
+            arrive_radius=dbl('loiter_arrive_radius', D['arrive_radius']),
+            pivot_angle=dbl('loiter_pivot_angle', D['pivot_angle']),
+            pivot_exit_angle=dbl('loiter_pivot_exit_angle', D['pivot_exit_angle']),
+            accel_max=dbl('loiter_accel_max', D['accel_max']),
+            decel_max=dbl('loiter_decel_max', D['decel_max']),
+            stop_speed=dbl('loiter_stop_speed', D['stop_speed']),
+            speed_ff=dbl('loiter_speed_ff', D['speed_ff']),
+            speed_kp=dbl('loiter_speed_kp', D['speed_kp']),
+            speed_ki=dbl('loiter_speed_ki', D['speed_ki']),
+            speed_imax=dbl('loiter_speed_imax', D['speed_imax']),
+            ang_p=dbl('loiter_ang_p', D['ang_p']),
+            rate_max=dbl('loiter_rate_max', D['rate_max']),
+            rate_accel_max=dbl('loiter_rate_accel_max', D['rate_accel_max']),
+            rate_ff=dbl('loiter_rate_ff', D['rate_ff']),
+            rate_kp=dbl('loiter_rate_kp', D['rate_kp']),
+            rate_ki=dbl('loiter_rate_ki', D['rate_ki']),
+            rate_imax=dbl('loiter_rate_imax', D['rate_imax']),
+        )
+
+        # Beyond this distance from a MOVING path reference the boat is first
+        # driven to it by the keep-location drive (any controller): a tracking
+        # controller far from its reference is out of its envelope (MPC drove
+        # dead straight at +-20 N, PID ran off, 2026-12-06 diagnosis).
+        self.path_approach_distance = dbl('path_approach_distance', 5.0)
 
         # -- MPC (split simulation/real, plant model included) ---------------
         # Real column: in-tree since the beginning, provenance unknown. Sim
@@ -648,14 +683,18 @@ class Controller(Node):
         # Arrow control pauses the mission like a manual target: tau holds.
         arrow_active = self.arrow_active
 
+        # Far from a moving reference: drive to it first, tau frozen (as under
+        # an operator override) so the reference waits for the boat.
+        self._update_path_approach(current_state, manual_active or arrow_active)
+
         # Reference update (parameter-governed, never wall-clock). Only during
         # a run, and only when following a path.
         if self.path_source == 'replanner' and not self.use_pinger and self.run_active:
             self._replanner_reference_step(current_time, current_state,
-                                           manual_active, arrow_active)
+                                           manual_active, arrow_active or self.path_approach)
         elif self._follows_path() and self.run_active:
             self._mission_reference_step(current_time, current_state,
-                                         manual_active or arrow_active)
+                                         manual_active or arrow_active or self.path_approach)
 
         command = self._compute_command(current_state, current_time,
                                         manual_active, arrow_active)
@@ -782,6 +821,14 @@ class Controller(Node):
             return self._hold_at(current_state, current_time, *self.manual_target[:2], 0)
 
         if self.run_active and self.controller_path.poses:
+            ref = _reference_pose(self.controller_path)
+            if _reference_stationary(self.controller_path):
+                # The reference stands still (end of a path, station_keeping, a
+                # dwell): keep-location on it, as for a manual target.
+                self._mark_reference()
+                return self._hold_at(current_state, current_time, *ref)
+            if self.path_approach:
+                return self._approach_command(current_state, current_time, ref)
             return self._path_following_command(current_state)
 
         if self.run_active and self._awaiting_hold_active():
@@ -836,12 +883,11 @@ class Controller(Node):
 
     def _pinger_hold_command(self, current_state, current_time, why):
         """Follow mode with no usable estimate: hold the position where the
-        estimate was lost (manual-target keep-location law, as the replanner's
+        estimate was lost (the keep-location law, as the replanner's
         awaiting-hold), until the estimate is tracking again."""
         if self.pinger_hold is None:
             self.pinger_hold = (float(current_state[0]), float(current_state[1]),
                                 float(current_state[2]))
-            self._clear_manual_hold()   # no manual target here (it has priority)
             self.get_logger().warning(
                 f"Pinger following paused ({why}): holding position at "
                 f"({self.pinger_hold[0]:.2f}, {self.pinger_hold[1]:.2f}).")
@@ -850,12 +896,71 @@ class Controller(Node):
         return self._hold_at(current_state, current_time, *self.pinger_hold)
 
     def _hold_at(self, current_state, current_time, x, y, logged_yaw):
-        """Hold the world point (x, y) with the manual-target keep-location law
-        (a manual target, the replanner's awaiting-hold, the pinger hold).
+        """Keep-location on the world point (x, y): a manual target (and the
+        station's hold after the arrow keys), the replanner's awaiting-hold, the
+        pinger hold. The law is ArduPilot Rover's LOITER (loiter.py): drive to a
+        new point, then hold within loiter_radius on speed and yaw-rate
+        feedback, heading held inside the radius. Any controller_type.
         `logged_yaw` is the yaw the monitoring row records for it."""
         world_target = [x, y, logged_yaw]  # --- world-frame monitoring target ---
         target = fm.inRobotFrame(current_state, [x, y, 0, 0, 0, 0])
-        return self.solve_LoS(target, current_time, keep_location=True), target, world_target
+        # A tick that held nothing (path, arrows, idle) ends the hold: the next
+        # one starts from the boat's state, even on the same point.
+        if (self.loiter_last_time is None
+                or current_time - self.loiter_last_time > 2.5 * self.dt):
+            self.loiter.reset()
+        self.loiter_last_time = current_time
+        u = self.loiter.update((float(x), float(y)), current_state)
+        for _, text in self.loiter.events:
+            self.get_logger().info(f"Keep-location: {text}")
+        return u, target, world_target
+
+    def _update_path_approach(self, current_state, operator_override):
+        """Engage the path approach when the boat is further than
+        path_approach_distance from a MOVING reference window. It ends in
+        _approach_command, once the keep-location drive has arrived."""
+        if (operator_override or not self.run_active or self.use_pinger
+                or not self.controller_path.poses):
+            self.path_approach = False      # re-evaluated when the operator lets go
+            return
+        if self.path_approach or _reference_stationary(self.controller_path):
+            return                          # a standing reference is held by _hold_at
+        ref = _reference_pose(self.controller_path)
+        d = math.hypot(ref[0] - float(current_state[0]), ref[1] - float(current_state[1]))
+        if d > self.path_approach_distance:
+            self.path_approach = True
+            self.get_logger().info(
+                f"Path reference {d:.1f} m away (> path_approach_distance "
+                f"{self.path_approach_distance:.1f} m): driving to it before "
+                f"{self.controller_type} path following takes over.")
+
+    def _approach_command(self, current_state, current_time, ref):
+        """Path approach: the keep-location drive to the (frozen) reference
+        point; on arrival the path controller resumes with a clean memory."""
+        self._mark_reference()
+        command = self._hold_at(current_state, current_time, *ref)
+        if self.loiter.phase == lt.HOLD:
+            self.path_approach = False
+            self._reset_controller_memory()
+            self.get_logger().info(
+                f"Path reference reached: {self.controller_type} path following resumes.")
+        return command
+
+    def _mark_reference(self):
+        """/pose_arrow (simulation only), as _path_following_command draws it."""
+        if self.isSimulation:
+            cf.create_pose_marker(self.controller_path.poses[0].pose, self.pose_arrow_publisher)
+
+    def _reset_controller_memory(self):
+        """As freshly built: PID integrators, MPC iterate and QP memory (LoS
+        keeps none). At a run start and when a path approach hands over."""
+        if self.controller is None:
+            return
+        if self.controller_type == 'PID':
+            self.controller.reset()
+        if self.controller_type == 'MPC':
+            self.controller.solver.reset()
+            self.controller.fail_count = 0
 
     def _path_following_command(self, current_state):
         """Path following on the held reference window (MPC / PID / LoS)."""
@@ -936,7 +1041,7 @@ class Controller(Node):
 
         if self.controller_type == 'LoS':
             target = self.pinger_target
-            u = self.solve_LoS(target, current_time, keep_location=False)
+            u = self.solve_LoS(target, current_time)
 
         # /controller_target: body frame, pinger branch only (N9).
         msg = Float32MultiArray()
@@ -1162,10 +1267,9 @@ class Controller(Node):
         thrusts = self.los_allocator.allocate(np.array([X, 0.0, N]))
         return thrusts
 
-    def solve_LoS(self, target, current_time, keep_location):
-        """Point line-of-sight to a body-frame target. keep_location: the
-        manual-target variant (a point held: manual target, awaiting-hold,
-        pinger hold); False: the pinger pursuit law."""
+    def solve_LoS(self, target, current_time):
+        """The pinger pursuit law: point line-of-sight to a body-frame target
+        (follow mode, LoS controller). Held points use _hold_at (loiter.py)."""
         x,y,z = target
 
         bearing = np.arctan2(y, x)
@@ -1173,10 +1277,6 @@ class Controller(Node):
         d = np.sqrt(x**2+y**2)
         v = self.k_v * d
         v = 5*np.log(v+1)
-
-        manual = keep_location
-        if manual:
-            v = 10*np.log(v+1) if not self.tuning_sim else 7*np.log(v+1)  # If manual target, go faster. Don't need to be that precise here. (real / sim-tuned column, gain_profile)
 
         # Propeller breakaway floor on the common-mode SURGE only (the yaw
         # differential is untouched): on the real boat 5*ln(k_v*d + 1) stays
@@ -1189,15 +1289,6 @@ class Controller(Node):
             breakaway = self.min_thrust * g * max(0.0, np.cos(bearing))
             if 0.0 < v < breakaway:
                 v = breakaway
-
-        # A reached manual target is held (manual_keep_location); everything
-        # after this block is the pinger branch's arrival latch.
-        if manual:
-            held = self.manual_keep_location(d, bearing, yaw_rate, current_time)
-            if held is not None:
-                return held
-            # Off station: the plain pursuit law, ungated.
-            return [v + 0.295 * yaw_rate, v - 0.295 * yaw_rate]
 
         thruster_input = [0,0]
 
@@ -1220,64 +1311,9 @@ class Controller(Node):
 
         return thruster_input
 
-    def manual_keep_location(self, d, bearing, yaw_rate, current_time):
-        """
-        Hold station on a REACHED manual target: the thruster pair while
-        holding, or None when off station (the caller runs plain pursuit).
-
-        Re-evaluated every tick, never latched, with hysteresis:
-            not holding, d <= manual_hold_radius       -> hold
-            holding,     d >  manual_reacquire_radius  -> resume pursuit
-        Inside the hold the surge is proportional to the gap outside
-        manual_hold_radius, capped, max(0, cos(bearing))-shaped and floored
-        to min_thrust; the yaw differential is the pursuit law's. Rationale and
-        measurements: src/CLAUDE.md §5.
-        """
-        if self.manual_hold_radius <= 0.0:
-            return None          # hold disabled: the pursuit law, as it was
-
-        if not self.manual_hold:
-            if d <= self.manual_hold_radius:
-                self.manual_hold = True
-                self.manual_brake_t0 = current_time
-                self.get_logger().info(
-                    f"Manual target reached at {d:.2f} m - holding location "
-                    f"(re-acquiring beyond {self.manual_reacquire_radius:.2f} m)")
-        elif d > self.manual_reacquire_radius:
-            self._clear_manual_hold()
-            self.get_logger().info(
-                f"Pushed {d:.2f} m off the manual target - re-acquiring it")
-
-        if not self.manual_hold:
-            return None
-
-        # Arrival brake: the original astern pulse.
-        if (self.manual_brake_t0 is not None
-                and current_time - self.manual_brake_t0 < self.manual_brake_time):
-            return [-1., -1.]
-
-        gap = max(0.0, d - self.manual_hold_radius)
-        v_hold = min(self.manual_hold_umax, self.manual_hold_kx * gap)
-        v_hold *= max(0.0, np.cos(bearing))
-
-        # Breakaway floor, written out (not keyed to hold_radius, which is
-        # shared with los_guidance/PID). It cannot lift a zero command; without
-        # it the boat parks at 1.25 m instead of 1.00 m.
-        if self.min_thrust > 0.0:
-            floor = self.min_thrust * max(0.0, np.cos(bearing))
-            if 0.0 < v_hold < floor:
-                v_hold = floor
-
-        return [v_hold + 0.295 * yaw_rate/2, v_hold - 0.295 * yaw_rate/2]
-
     # ======================================================================
     #  5. CALLBACKS AND SMALL HELPERS -- nothing here computes control
     # ======================================================================
-
-    def _clear_manual_hold(self):
-        """Reset the keep-location state (not the target it refers to)."""
-        self.manual_hold = False
-        self.manual_brake_t0 = None
 
     def odom_callback(self, msg: Odometry):
         self.current_pose, self.current_twist = cf.odometry(msg)
@@ -1334,14 +1370,8 @@ class Controller(Node):
         if self.arrow_active:
             self.arrow_active = False
             self.get_logger().info("Arrow control released by a manual target.")
-
-        # Reset the keep-location state only when the target MOVES, so a
-        # re-published target does not re-arm the arrival brake. The [0, 0]
-        # resume sentinel differs from any real target and clears it.
-        target = [round(float(value), 6) for value in list(self.manual_target)[:2]]
-        if target != self.manual_hold_target:
-            self.manual_hold_target = target
-            self._clear_manual_hold()
+        # The keep-location state is keyed by the point (_hold_at): a
+        # re-published target continues the hold, a moved one restarts it.
 
     def arrow_thrust_callback(self, msg: Float32MultiArray):
         """
@@ -1581,12 +1611,7 @@ class Controller(Node):
         self.path_complete_logged = False
 
         # Controller memory from the previous run must not leak into this one.
-        if ctrl == 'PID' and self.controller is not None:
-            self.controller.reset()
-        if ctrl == 'MPC' and self.controller is not None:
-            # As freshly built: zero iterate and QP memory.
-            self.controller.solver.reset()
-            self.controller.fail_count = 0
+        self._reset_controller_memory()
 
         self.run_number += 1
         self.run_t0 = self._world_clock()
@@ -1611,8 +1636,9 @@ class Controller(Node):
         """What no run outlives: the manual target and its hold, the path
         window and its pending request, the pinger hold."""
         self.manual_target = [0.0, 0.0]
-        self._clear_manual_hold()
-        self.manual_hold_target = None
+        self.loiter.reset()
+        self.loiter_last_time = None
+        self.path_approach = False
         self.stopping_sequence = False
         self.controller_path = Path()
         self.future = None
@@ -1758,10 +1784,6 @@ class Controller(Node):
         x, y, yaw = (float(self.current_pose[0]), float(self.current_pose[1]),
                      float(self.current_pose[5]))
         self.path_updater.set_hold((x, y, yaw))
-        if list(self.manual_target) == [0.0, 0.0]:
-            # Shared keep-location state: start clean, unless an operator
-            # target (which outranks this hold) owns it.
-            self._clear_manual_hold()
         self.get_logger().info(
             f"Awaiting the first path: holding at ({x:.2f}, {y:.2f}), "
             f"yaw {yaw:.3f} rad.")
@@ -1802,8 +1824,6 @@ class Controller(Node):
             # First path: tau jumps to its first sample (the hold pose, D-5);
             # the awaiting hold ends and path following takes over next tick.
             self.tau = float(new_tau)
-            if list(self.manual_target) == [0.0, 0.0]:
-                self._clear_manual_hold()
 
         handling_ms = (time.perf_counter() - started) * 1e3
         event['handling_ms'] = handling_ms

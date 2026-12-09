@@ -16,8 +16,10 @@ Open items: `.claude/TODO.md`. On 2026-11-18 §2–§9 of this file moved **verb
 `.claude/build-run.md`, `.claude/control-architecture.md` and `.claude/data-trajectories.md` (section numbers
 kept); §0–§1 stay here.
 
-Frozen at `v1.0` and **add-only** (superproject §3): additions, or refactors shown identical
-by the gates of §3.
+Changed only on an explicit owner order, and **an ordered change replaces** (owner, 2026-12-06):
+the old behaviour, its parameters and its documentation go, with no legacy switch or add-only
+shim. The gates of §3 still show exactly what changed (N11: fixed missions stay bit-identical
+unless the order is about them). Before 2026-12-06 this module was add-only (superproject §3).
 
 ---
 
@@ -38,8 +40,9 @@ simulation and hardware. ROS 2 **Jazzy**, Python nodes throughout.
 
 ---
 
-**Detail loads by itself:** each `.claude/rules/*.md` is a path-scoped rule that imports one `.claude/` topic
-file when you read or edit a matching file; the tables below name the same files for reading by hand.
+**Detail on demand:** each `.claude/rules/*.md` is a path-scoped rule that, when you read or edit a matching file,
+names one `.claude/` topic file to Read (it does not `@`-import it: an import there loaded the file into every
+session, 2026-12-06); the tables below name the same files.
 
 ## 1. NON-NEGOTIABLES
 
@@ -172,5 +175,5 @@ simulations of `Sim_launch.py` (`sim_config`): `.claude/build-run.md`. Gates and
 | a field tuning knob | `FIELD_TUNING.md` |
 | the live path update | `docs/PATH_UPDATE_DESIGN.md`, `PATH_UPDATE_INTERFACE.md`, `REQUESTS.md` |
 
-Superproject rules hold here: never `git commit`, `git push` or `git tag`; this module changes by additions only,
-on an explicit user order.
+Superproject rules hold here: never `git commit`, `git push` or `git tag`; this module changes only on an
+explicit owner order, and such a change replaces (no compatibility switch).

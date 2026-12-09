@@ -193,7 +193,6 @@ class BlueBoatController(Node):
         self.arm_seq = None
         self.arm_seq_t0 = 0.0
         self.last_arm_tx = 0.0
-        self.run_running = False        # session: master_control reports a run
 
         self.timer = self.create_timer(0.05, self.timer_callback)
         self.log_timer = self.create_timer(0.33, self.log_timer_callback)
@@ -423,8 +422,7 @@ class BlueBoatController(Node):
         if now - self.arm_seq_t0 > self.arm_timeout:
             log.error(f"Autopilot did not arm within {self.arm_timeout:.0f} s (pre-arm checks: GPS fix, "
                       "EKF, battery - see the PreArm messages). Continuing to override; the link "
-                      "guardian arms the boat itself if it has to take over, and 'rearm' retries "
-                      "between runs.")
+                      "guardian arms the boat itself if it has to take over, and 'rearm' retries.")
             self.arm_seq = None
             return True
         if now - self.last_arm_tx > 2.0:
@@ -434,8 +432,11 @@ class BlueBoatController(Node):
 
     def request_rearm(self):
         """'rearm': run the arm-before-override sequence again (session only),
-        after an E-STOP or a failed arm. Refused during a run and while the
-        E-STOP is latched.
+        after an E-STOP or a failed arm. Refused while the E-STOP is latched.
+        Allowed during a run (owner order 2026-12-06): the sequence leaves
+        override for a few seconds (no thrust reaches the water, the CSV keeps
+        logging with actuation_state 2), then the run's thrust stream resumes.
+        The station holds the boat where it is before sending it.
         """
         log = self.get_logger()
         if not self.session_mode:
@@ -443,9 +444,6 @@ class BlueBoatController(Node):
             return
         if self.estopped:
             log.warn("'rearm' refused: E-STOP latched - release it first.")
-            return
-        if self.run_running or self.log_run is not None:
-            log.warn("'rearm' refused: a run is active - stop it first.")
             return
         if self.robot_state.armed:
             log.info("'rearm': autopilot already armed.")
@@ -1093,7 +1091,6 @@ class BlueBoatController(Node):
             return
 
         running = state.get('state') == 'running'
-        self.run_running = running
         run = state.get('run')
         self.run_path_source = str(state.get('path_source', 'mission'))
         if running and self.log_run != run:

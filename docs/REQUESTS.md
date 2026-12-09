@@ -259,3 +259,17 @@ a **bracket**, to be varied in the sensitivity study rather than closed:
 | Constant odometry delay | 0 s | 0 – 0.10 s | `odom_base_delay` |
 
 None of them moves the response to commanded thrust, which is what was identified.
+
+## R-11 BlueBoat-MCS — `smoke_test.py` after the 2026-12-04 pinger calibration
+
+The station needs no code change: it reads `config/pinger_filter.yaml` at runtime, and its `slow_rov`
+block hashes to the calibrated defaults (`96e5f16f6d2ead8d`). Its smoke test needs two edits:
+
+- The Field-tuning block names the removed cards ("Fix delay", "Top speed", "When to give up") and the
+  old values (latency 1.5 s, `sigma_a` slider 0.001–0.5). Only "Agility" and "Jump to a new place" remain.
+- It asserts that `robust="magic"` is refused as "not one of". No parameter `robust` exists, at `e504241`
+  either, so the smoke test stops there today with the old YAML as with the new one.
+
+Proposed patch (64 lines, applies to MCS as of 2026-12-06):
+`~/Desktop/randomData/pinger_field/2026-12-04/rebuilt/mcs_smoke_test.patch`. With it, a station copy beside
+the calibrated Control printed `SMOKE TEST PASSED`.

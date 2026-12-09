@@ -8,7 +8,6 @@ paths:
 ---
 # Measurements behind the thrust path (§5 detail) and the bag-replay evidence
 
-*Loaded automatically when a matching file is read or edited. The text below is `.claude/src-thrust-detail.md`*
-*(imported), the detail that this repository's `.claude/CLAUDE.md` summarises.*
-
-@../src-thrust-detail.md
+**Read `.claude/src-thrust-detail.md` before relying on or changing anything this rule's paths cover**: it is the detail
+that this repository's `.claude/CLAUDE.md` summarises. Not imported here: an `@` import in a path-scoped rule
+loads its file into every session whatever the paths say (observed 2026-12-06).

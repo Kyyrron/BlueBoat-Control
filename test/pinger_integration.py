@@ -64,6 +64,11 @@ def feeder(seconds, tuning_file, heard, target=(12.0, 6.0)):
                             ("/blueboat/pinger/estimate", "estimate", 10)):
         node.create_subscription(String, topic, lambda m, k=key: heard[k].append(
             (time.time(), json.loads(m.data))), qos)
+    import pinger_params as pp
+    spec = pp.load_schema()["parameters"]
+    # the fake antenna is the calibrated one: the schema's delay and rotation (2026-12-06)
+    delay = spec["latency_s"]["default"]
+    cm, sm = math.cos(-math.radians(spec["mount_yaw_deg"]["default"])), math.sin(-math.radians(spec["mount_yaw_deg"]["default"]))
     t0 = time.time()
     edited = False
     seq = 0
@@ -90,12 +95,13 @@ def feeder(seconds, tuning_file, heard, target=(12.0, 6.0)):
         g.latitude = lat0 + math.degrees(y / 6378137.0)
         g.longitude = lon0 + math.degrees(x / (6378137.0 * math.cos(math.radians(lat0))))
         gps_pub.publish(g)
-        if k % 2 == 0 and t > 1.0:          # 4 Hz Water Linked fix, measured 1.5 s ago
-            tm = max(0.0, t - 1.5)
+        if k % 2 == 0 and t > 1.0:          # 4 Hz Water Linked fix, measured `delay` s ago
+            tm = max(0.0, t - delay)
             xm, ym = 5.0 * math.cos(w * tm), 5.0 * math.sin(w * tm)
             yawm = w * tm + math.pi / 2
             dx, dy = target[0] - xm, target[1] - ym
-            a = (math.cos(yawm) * dx + math.sin(yawm) * dy, -math.sin(yawm) * dx + math.cos(yawm) * dy, 0.4)
+            bx, by = math.cos(yawm) * dx + math.sin(yawm) * dy, -math.sin(yawm) * dx + math.cos(yawm) * dy
+            a = (cm * bx - sm * by, sm * bx + cm * by, 0.4)      # body -> antenna
             seq += 1
             ep = {"t_req": t, "t_resp": t, "ok": True, "status": 200, "error": None,
                   "data": {"x": a[0], "y": a[1], "z": a[2], "std": 0.3, "position_valid": True}}
@@ -106,7 +112,9 @@ def feeder(seconds, tuning_file, heard, target=(12.0, 6.0)):
                                                         a[0], a[1], a[2], 0.0, 0.0, 0.0, 0.0, 0.0, a[2],
                                                         a[0], a[1], a[2]]))
         if not edited and t > seconds / 2:
-            text = open(tuning_file).read().replace("  # sigma_bearing_deg: 12.0 ", "  sigma_bearing_deg: 15.0 ")
+            # the template's commented line carries the schema default
+            text = open(tuning_file).read().replace(
+                f"  # sigma_bearing_deg: {spec['sigma_bearing_deg']['default']} ", "  sigma_bearing_deg: 15.0 ")
             open(tuning_file, "w").write(text)
             heard["edit_t"] = time.time()
             edited = True

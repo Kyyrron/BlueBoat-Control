@@ -34,7 +34,7 @@ sources import each other as bare modules (`import custom_functions`, `import PI
 goes in `custom_functions.py`): `frame_math.py`, `robot_log_schema.py`, `thrust_limits.py`,
 `path_stamp.py`, `poslog_report.py`, `run_bag.py`, `path_update.py`, `path_update_log.py`,
 `replay_attitude.py`, `yaml_trajectory.py`, `odom_emulation.py`, `pinger_filter.py`,
-`pinger_params.py` (all `src/_custom_libraries/`), plus `MPC/ur_mpc.py` (acados, no ROS).
+`pinger_params.py`, `loiter.py` (all `src/_custom_libraries/`), plus `MPC/ur_mpc.py` (acados, no ROS).
 
 `poslog_report.py` (also a CLI) files a finished run: creates `Robot_data/<csv stem>/` and
 **moves** the CSV, its `-origin.yaml`, a PNG report and, from a session, the `-path.yaml`
@@ -181,7 +181,8 @@ ros2 topic pub --once /blueboat/input_str std_msgs/msg/String "data: <value>"
 ```
 
 `enable` · `disable` · `stop` · `override` · `default` · `arm` · `disarm` · `rearm` (session
-only: `default` mapping → arm → `override`; refused during a run or while latched) · `manual`
+only: `default` mapping → arm → `override`; refused while latched; allowed during a run since
+2026-12-06, the station holding the boat first) · `manual`
 (autopilot mode → MANUAL; the station sends it after `default` when the guardian was turned
 OFF) · `move <left> <right> <seconds>` (stored `[right, left]`; only without a
 `controller_type`). `arm` works only in `default` (Rover refuses to arm on passthrough). An

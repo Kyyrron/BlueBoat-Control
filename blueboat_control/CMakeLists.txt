@@ -43,6 +43,7 @@ install(PROGRAMS
         src/_custom_libraries/odom_emulation.py
         src/_custom_libraries/pinger_filter.py
         src/_custom_libraries/pinger_params.py
+        src/_custom_libraries/loiter.py
         DESTINATION lib/${PROJECT_NAME})
 
 ament_python_install_package(${PROJECT_NAME})

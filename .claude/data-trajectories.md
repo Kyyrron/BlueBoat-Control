@@ -96,7 +96,7 @@ record and known defects (`square`'s 4 m discontinuity): `TRAJECTORY_SYSTEM.md`.
 - The hard-coded shapes are **reference conditions for existing field data**: changing one
   silently invalidates comparison with earlier runs.
 - Shapes that end hold their last pose (`sin`, `kin_square` at t = 500, `seabed_scanning` at
-  ≈ 77.7 s) and the station-keeping hold takes over; `straight_line`, `square`, `circle`
+  ≈ 77.7 s) and keep-location (`loiter.py`) holds it, for every controller (2026-12-06); `straight_line`, `square`, `circle`
   never clamp. `fsin`'s `radius` (1.5 m) scales the weave, not its speed.
 - An unknown `trajectory:=` is a FATAL at construction; `single_pose` raises `ValueError`.
 - `from_yaml` (`blueboat_trajectory/1`: dense `[t, x, y, yaw]`, linear, short-way yaw,

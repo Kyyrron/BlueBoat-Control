@@ -145,8 +145,9 @@ Path seconds are not wall-clock seconds: when the boat lags, τ advances slower 
 - in a session at `start`;
 - outside one at the first tick with odometry.
 
-It then holds there with the **manual-target keep-location law**:
-- `solve_LoS(…, keep_location=True)`, then `manual_keep_location`;
+It then holds there with the **keep-location law** shared with the manual target:
+- `_hold_at` → `loiter.py`, a port of ArduPilot Rover's LOITER (since 2026-12-06; until then
+  `solve_LoS(…, keep_location=True)` then `manual_keep_location`);
 - this is the field-used "hold where released" of the station;
 - it is a new branch after path following and before the pinger branch;
 - arrows and a manual target preempt it, and a release returns to the same hold pose.
@@ -302,7 +303,7 @@ Each case below is covered by `test/test_path_update.py` and/or the harness
 
 | Situation | Behaviour |
 |---|---|
-| End of the active path | clamp, station-keeping hold, `end_reached` once, run continues |
+| End of the active path | clamp, keep-location hold (`loiter.py`, since 2026-12-06), `end_reached` once, run continues |
 | Station file rewrite / GPS deploy during a replanner run | no effect (`path_generation` not consulted) |
 | Update during a turn | junction checked at the interpolated pose/tangent at c; accepted when continuous, refused on a kink |
 | Update right after another | checked against the composite; may land before (supersedes) or after the earlier change point |
@@ -382,7 +383,7 @@ Each change is behaviour-neutral when the feature is unused. This is proven by
 | `master_control.timer_callback` | the `/path_request` block's `if` became `elif` after a new `path_source == 'replanner'` branch | branch false for `mission` |
 | `master_control.timer_callback` | new awaiting-hold `elif` before the pinger branch | only true in a replanner run |
 | `master_control.timer_callback` | monitoring condition `… or self._awaiting_hold_active()` | term false for `mission` |
-| `master_control.solve_LoS` | optional `keep_location=None`; None derives the variant from `manual_target` exactly as before | every existing call passes None |
+| `master_control.solve_LoS` | optional `keep_location=None`; None derives the variant from `manual_target` exactly as before (argument removed 2026-12-06 with the old hold law) | every existing call passes None |
 | `master_control._start_run` / `_stop_run` | `_path_update_reset()` call | clears an empty plan; no event in a fixed-mission run |
 | `master_control._configure` | optional `path_source` field | absent = unchanged |
 | `master_control._publish_run_state` | additive key `path_source` | consumers read keys by name |

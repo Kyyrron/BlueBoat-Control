@@ -137,19 +137,45 @@ the position error is projected onto the **boat heading** and `gamma_p` is taken
 
 **Which law runs where:**
 
-* **Manual target** — `solve_LoS`, for every `controller_type`. `PIDLoS` is not involved.
-  Once the target is reached the branch switches to **keep location** rather than stopping:
-  `manual_keep_location` holds the point against drift instead of latching to zero thrust
-  (§4.1).
+* **Every held point** (manual target, the station's hold after the arrow keys, the
+  replanner awaiting-hold, the pinger hold) — `_hold_at` → `loiter.Loiter`, for every
+  `controller_type`; neither `PIDLoS` nor `solve_LoS` is involved. It is ArduPilot Rover's
+  LOITER, preceded for a distant point by Rover GUIDED's drive (2026-12-06; it replaced
+  `manual_keep_location`, whose failure is `src-thrust-detail.md` "Keep-location"). The law,
+  its ArduPilot sources and every knob: `_custom_libraries/loiter.py`'s docstring and
+  `DEFAULTS`.
 * **Path following** — `MPC` → `ur_mpc.MPCController.solve`; `PID` → `PIDLoS.compute` with
-  `u_ff` and `psi_path` supplied from the path; `LoS` → `los_guidance`.
+  `u_ff` and `psi_path` supplied from the path; `LoS` → `los_guidance`. Two exceptions, both
+  through `_hold_at` (2026-12-06): a window that stands still (path end, `station_keeping`, a
+  dwell) is held by keep-location, and further than `path_approach_distance` from a moving
+  window the boat is first driven to it (path approach, below).
 * **Pinger** — `PID` → `PIDLoS.compute(state, target)` with `psi_path=None`, `u_ff=0`, robot
   position and yaw zeroed so the whole solve is body-frame; `LoS` → `solve_LoS`.
 
-`solve_LoS` is a separate crude proportional point-following law (body-frame pure pursuit,
-logarithmic speed in range). It is not the path LoS and is known to work as-is.
+`solve_LoS` is the pinger pursuit law (LoS controller in follow mode): a crude proportional
+point-following law (body-frame pure pursuit, logarithmic speed in range), not the path LoS.
 
-**Zero authored speed — the station-keeping hold.** `station_keeping`, a clamped-out mission
+**Far from the reference — the path approach (2026-12-06).** Reproduced on `mc_harness`'s
+identified plant from the 2026-11-26 Gazebo run (reference 57 m behind-left, path heading 90°
+off the boat's): MPC commanded −20/−20 and reversed dead straight for 30 s (y −54 → +5, past
+the reference line) before it turned; on the plant it converged after ~120 s, in Gazebo the
+operator took over. A 2.5 s horizon only sees that driving along the current heading shrinks
+the position error fastest: the position cost (50·58²) dwarfs the heading term (30·(π/2)²) and
+turning first pays off beyond the horizon. It is not a saturation fault: MPC's bounds are per
+thruster inside its QP, so its output never exceeds them and `publish_thrust`'s uniform
+scaling has nothing to scale. PID ran off too (63 m from a 33 m start). Now, further than
+`path_approach_distance` (5 m) from a moving window, `_update_path_approach` freezes τ and
+`_approach_command` drives the boat to the window's first pose with the keep-location drive
+(`loiter.py`: pivot beyond 60°, ≤ 1 m/s, stop); at `loiter_arrive_radius` the path controller
+resumes with `_reset_controller_memory`. Measured (`test/test_path_approach.py`, 3 far starts
+× PID/LoS/MPC): longest straight run at ±20 N 0.1 s (was 30 s+), never further than the start,
+the reference reached at distance / ~1 m/s plus the pivot, then followed. An operator override
+cancels it; it is re-evaluated when the operator lets go. Field runs started 9–12 m off
+(2026-12-04) converged under MPC, saturating and reversing on the way.
+
+**Zero authored speed — the station-keeping gate.** *Since 2026-12-06 a window that stands
+still is held by keep-location (`_hold_at`), for every controller; what follows applies only to
+a window moving slower than `hold_speed`.* `station_keeping`, a clamped-out mission
 and the awaiting-YAML fallback all give a **stationary** reference, so the window's spatial
 rate `U_d` is zero. Neither path controller can hold position on one, for two different
 reasons, and both get the same gate: `w = 1 - U_d/hold_speed`, plus `hold_radius`, the range
@@ -180,8 +206,8 @@ from 0.1 in `e6dff70` — see §6). The slowest shape is `sin` at 0.280, so rais
 above 0.28 would start altering path following.
 
 Every shape holds its last pose past the end of its parameter range (`sin` and `kin_square` at
-t = 500, `seabed_scanning` at t = 40 + 12π ≈ 77.7 s), so U_d falls to zero there and the hold
-takes over by design.
+t = 500, `seabed_scanning` at t = 40 + 12π ≈ 77.7 s): the window then stands still and
+keep-location (`loiter.py`) holds it, as at the end of a non-loop `from_yaml` path.
 
 **Tuning knobs — all `declare_parameter`'d.** `_declare_tuning_parameters` declares every
 one with today's value as its default, unconditionally (independent of `controller_type`), so
@@ -193,16 +219,17 @@ launch argument rather than an edit and a rebuild. Values are read once, at cons
 | Control loop | `control_dt` (0.05) |
 | Path service health | `path_request_timeout` (1.0 s — re-issue a request whose answer never came; without it one lost response wedged the node for the whole run), `path_stale_timeout` (1.0 s — beyond this the governor stops advancing `tau` against the held window). `path_generation` adds `allow_duplicate_server` (False) and `server_discovery_wait` (2.0 s) |
 | Governor | `path_speed_scale`, `gov_Lmin`, `gov_Lmax`, `gov_Emin`, `gov_Emax` |
+| Path approach | `path_approach_distance` (5.0 m, 2026-12-06) — further than this from a moving reference, the keep-location drive takes the boat to it, τ frozen, before the path controller resumes |
 | LoS guidance | `los_lookahead` (2.5), `los_ku` (30.0), `los_kpsi` (4.5), `los_kd` (1.0), `los_speed_scale` (1.0 real / 2.0 sim) |
 | Station-keeping hold | `hold_speed` (0.05, the gate) and `hold_radius` (0.5), both shared by `PID` and `LoS`; `los_hold_kx` (1.0) and `los_hold_umax` (0.8), the LoS surge law only |
 | PID | **Split simulation/real.** `pid_lookahead` (2.5 both); `outer_gains_x` (`[3.5, 0.01, 0]` real / `[8.0, 0.01, 0]` sim), `outer_gains_psi` (`[3.3, 0.01, 0]` / `[4.0, 0.01, 0]`), `inner_gains_u` (`[1.0, 0, 0]` / `[2.5, 0, 0]`), `inner_gains_r` (`[1.5, 0, 0]` / `[2.5, 0, 0]`) |
 | MPC | **Split simulation/real, like the PID and point rows** — `mpc_horizon` (30 sim / 15 real), `mpc_time` (6.0 / 2.5), `mpc_R_diag` (0.10 / 0.015), `mpc_Q_diag` (50,50,30,1,1,1 both). The plant **model** is split too — `self.mpc_model`, not a declared parameter — with the simulation column fitted to `hydrodynamics.xacro` (added mass = the xacro values, damping = secant linearisations of its quadratic drag). Plus `mpc_qp_iter_max` (**0**, meaning "derive as `max(50, 4·nu·N)`" = 240 at N = 30, 120 at N = 15) — the qpOASES **working-set budget**, and not optional: `FULL_CONDENSING_QPOASES` is a dense active-set solver, so `nv = mpc_horizon · 2`, and acados' own default of 50 sits *below* the 60 variables of the simulation horizon. That made a saturating solve fail by construction, which is finding **C6** |
-| Point following | `point_k_v` / `point_k_psi` (2.0 / 60.0 in simulation, 0.15 / 100.0 on the real boat), `safety_distance` (1.0 sim / −1.0 real, negative disables the arrival check — **pinger branch only** since the manual branch got its own hold) |
-| Manual keep-location | `manual_hold_radius` (1.0 m, `<= 0` disables the whole hold), `manual_reacquire_radius` (1.5 m), `manual_hold_kx` (15.0 simulation / 8.0 real, **Newtons per metre**, not the m/s that `los_hold_kx` is), `manual_hold_umax` (defaults to `kx × (reacquire − hold)`, so retuning a radius cannot silently break the handover), `manual_brake_time` (1.0 s) |
+| Pinger pursuit (`solve_LoS`) | `point_k_v` / `point_k_psi` (2.0 / 60.0 in simulation, 0.15 / 100.0 on the real boat), `safety_distance` (1.0 sim / −1.0 real, negative disables the arrival check) |
+| Keep-location (`loiter.py`, 2026-12-06) | One column for the boat and both simulations; each mirrors an ArduPilot Rover parameter. Position: `loiter_radius` (2.0 m, LOIT_RADIUS), `loiter_speed_gain` (0.5 1/s, LOIT_SPEED_GAIN), `loiter_speed_max` (1.0 m/s, WP_SPEED), `loiter_type` (0 forward or reverse / 1 forward only, LOIT_TYPE), `loiter_reverse_hysteresis` (0.35 rad), `loiter_arrive_radius` (1.0 m), `loiter_pivot_angle` (1.05 rad, WP_PIVOT_ANGLE), `loiter_pivot_exit_angle` (0.35 rad). Speed: `loiter_accel_max` / `loiter_decel_max` (0.5 m/s²), `loiter_stop_speed` (0.1 m/s, ATC_STOP_SPEED), `loiter_speed_ff` (20 N/(m/s)², the identified plant's steady state), `loiter_speed_kp` (20 N/(m/s)), `loiter_speed_ki` (5), `loiter_speed_imax` (10 N). Heading: `loiter_ang_p` (0.8 1/s, ATC_STR_ANG_P — slower than its 2.0 for 4 Hz odometry), `loiter_rate_max` (0.6 rad/s), `loiter_rate_accel_max` (1.5 rad/s²), `loiter_rate_ff` (11 N·m/(rad/s)), `loiter_rate_kp` (10), `loiter_rate_ki` (4), `loiter_rate_imax` (4 N·m) |
 | Thrust | `thrust_limit` (20.0 N) — feeds the allocator clamp, the MPC input bounds and `publish_thrust`'s uniform saturation. `robot_interface` and `simulation_interface` each declare a parameter of the same name and default (§5) |
 | Arrow control | `arrow_timeout` (0.5 s) — dead-man on `/blueboat/arrow_thrust`: an older command is not applied (zero thrust, arrow control stays engaged). Session plumbing adds `session_mode` (False), not a tuning knob |
-| Clock | `time_source` (`wall`, additive 2026-11-07; also on `simulation_interface`) — `ros` puts `current_time` (the `.npy` / `/monitoring_data` `t`, the pinger stop and manual-brake holds, the path-request / stale timeouts, the pathlog `run_time`) and the sim watchdog / ready republish on the node clock, so a simulation slowed below real time (Gazebo real-time factor < 1, the ray-cast sonar) behaves and records as at real speed. Every simulation launch passes `ros`; real launches keep `wall`. The arrow dead-man and the pathlog `wall_time` stay wall. Proof: `mc_harness --time-source ros` (wall vs ros bit-identical on one clock) |
-| Dead zone | `min_thrust` (2.0 N) — the propeller-breakaway floor on `solve_LoS`'s surge term **and on the manual keep-location surge**. `0.0` disables both and restores the pre-2026-08-31 law exactly (§5) |
+| Clock | `time_source` (`wall`, additive 2026-11-07; also on `simulation_interface`) — `ros` puts `current_time` (the `.npy` / `/monitoring_data` `t`, the pinger stop hold, the keep-location restart test, the path-request / stale timeouts, the pathlog `run_time`) and the sim watchdog / ready republish on the node clock, so a simulation slowed below real time (Gazebo real-time factor < 1, the ray-cast sonar) behaves and records as at real speed. Every simulation launch passes `ros`; real launches keep `wall`. The arrow dead-man and the pathlog `wall_time` stay wall. Proof: `mc_harness --time-source ros` (wall vs ros bit-identical on one clock) |
+| Dead zone | `min_thrust` (2.0 N) — the propeller-breakaway floor on `solve_LoS`'s (pinger) surge term. `0.0` restores the pre-2026-08-31 law exactly (§5). Keep-location needs no floor: its speed and rate loops integrate through the deadband |
 
 ROS 2 has no dict or tuple parameter type, so gain triples and the MPC weight diagonals are
 declared as double arrays and reassembled in the node. `path_time` and `path_steps` stay

@@ -269,6 +269,11 @@ It only changes the reference the controller follows. When the operator releases
 a manual target, following resumes on the path that was loaded, as a fixed mission resumes
 today.
 
+**Far from the reference** (since 2026-12-06): further than `path_approach_distance` (5 m)
+from the reference, `master_control` first drives the boat to it (the keep-location drive) with
+τ frozen, as during an override, then resumes following. Requests are accepted meanwhile (this
+is not `operator_override`); the lead is measured from τ as always.
+
 **Run boundaries.**
 - `start` and `stop` (sessions) and a launch (simulation, CLI) discard the path and the
   accepted ids, and emit a `cleared` event.
