@@ -1,3 +1,11 @@
+# ROS isolation (2026-12-11): every process of this launch joins ROS on this PC only,
+# whatever the shell that started it says.
+import os as _os
+
+_os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"
+for _var in ("ROS_STATIC_PEERS", "ROS_LOCALHOST_ONLY"):
+    _os.environ.pop(_var, None)
+
 from simple_launch import SimpleLauncher
 
 sl = SimpleLauncher(use_sim_time = True)
@@ -18,6 +26,7 @@ sl_has_path = sl.declare_arg('has_path', default_value = True)                 #
 sl_pinger_source = sl.declare_arg('pinger_source', default_value = 'filter')   # what /blueboat/pinger_coordinates carries: filter (default) | legacy (v1.1 vector: dragged by the boat between fixes)
 sl_pinger_preset = sl.declare_arg('pinger_preset', default_value = 'slow_rov') # pinger filter preset (config/pinger_filter.yaml)
 sl_pinger_yaml = sl.declare_arg('pinger_filter_yaml', default_value = '~/.config/blueboat_control/pinger_tuning.yaml')  # the LIVE tuning file: created with every filter parameter listed if missing; edit and save while the boat runs, applied within a second ('' = none)
+sl.declare_arg('guest_export', default_value = True)                         # show the boat and the pinger to the guest: read-only, ROS domain 40 (docs/GUEST_EXPORT.md)
 
 def _pinger_mode():
     mode = str(sl.arg('pinger_mode') or '').strip().lower()
@@ -74,6 +83,10 @@ def launch_setup():
     # Handle parameter setting (mainly used to override motor control for teleoperation)                                       
     sl.node('blueboat_control', 
             'param_set.py')
+
+    # Guest export (2026-12-11): /blueboat/export/* in ROS domain 40, docs/GUEST_EXPORT.md
+    if sl.arg('guest_export'):
+        sl.include('blueboat_control', 'guest_export_launch.py')
 
     # Check if controller is enabled
     if sl.arg('controller_type') != '':

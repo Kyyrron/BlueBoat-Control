@@ -22,6 +22,9 @@ rules, none of which may be removed:
      is state, not an acknowledgement (consumers need a transition).
 """
 
+import ros_pin
+ros_pin.pin(__name__)      # ROS on this PC only (before rclpy.init)
+
 import time
 
 import rclpy

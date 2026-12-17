@@ -22,6 +22,9 @@ before 2026-11-24 a request had no timeout, and one hang stalled all pinger data
 for 103 s.
 """
 
+import ros_pin
+ros_pin.pin(__name__)      # ROS on this PC only (before rclpy.init)
+
 import argparse
 import datetime
 import json

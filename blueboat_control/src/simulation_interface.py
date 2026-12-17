@@ -26,6 +26,9 @@
 #   5. SHUTDOWN          shutdown
 # ============================================================================
 
+import ros_pin
+ros_pin.pin(__name__)      # ROS on this PC only (before rclpy.init)
+
 from rclpy.node import Node
 from rclpy.executors import ExternalShutdownException
 import rclpy

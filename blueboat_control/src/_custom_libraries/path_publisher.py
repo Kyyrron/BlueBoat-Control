@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 
+import ros_pin
+ros_pin.pin(__name__)      # ROS on this PC only (before rclpy.init)
+
 import numpy as np
 import rclpy
 from rclpy.node import Node

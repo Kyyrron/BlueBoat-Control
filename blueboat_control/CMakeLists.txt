@@ -25,6 +25,8 @@ install(PROGRAMS
         src/robot_interaction/param_set.py
         src/robot_interaction/uwgps_log.py
         src/robot_interaction/pinger_estimator.py
+        src/robot_interaction/guest_export_collector.py
+        src/robot_interaction/guest_export_publisher.py
         src/MPC/ur_mpc.py
         src/PID/PID.py
         src/_custom_libraries/path_publisher.py
@@ -32,6 +34,8 @@ install(PROGRAMS
         src/_custom_libraries/custom_functions.py
         src/_custom_libraries/yaml_trajectory.py
         src/_custom_libraries/frame_math.py
+        src/_custom_libraries/ros_pin.py
+        src/_custom_libraries/guest_export_lib.py
         src/_custom_libraries/robot_log_schema.py
         src/_custom_libraries/poslog_report.py
         src/_custom_libraries/path_stamp.py

@@ -29,6 +29,9 @@
 #                          (decisions: _custom_libraries/path_update.py)
 # ============================================================================
 
+import ros_pin
+ros_pin.pin(__name__)      # ROS on this PC only (before rclpy.init)
+
 from rclpy.node import Node, QoSProfile
 from rclpy.qos import DurabilityPolicy, ReliabilityPolicy
 import rclpy

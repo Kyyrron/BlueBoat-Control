@@ -55,6 +55,19 @@ ros2 topic pub --once /replay/command std_msgs/msg/String '{data: "{\"cmd\": \"r
 The replay starts no sonar. To see sonar pictures of the replayed run, start the simulated sonar
 from the Ground Control Station (BlueBoat-SSS), which does it for you.
 
+### Isolation and the guest export
+
+Nothing to do: every program of ours joins ROS on this PC only (LOCALHOST) by itself, whether started from the Hub, MCS
+or a launch file. The one exception is the guest export: domain 40, `/blueboat/export/*`, read-only, started by
+`BlueBoat_launch.py` (`guest_export:=false` turns it off). The page to give the guest is
+[GUEST_EXPORT.md](GUEST_EXPORT.md).
+
+Optional check, with the mission running (it ends with `ISOLATED`; a line marked `BAD` names the program):
+
+```bash
+python3 ~/ros2_ws/src/BlueBoat-SideScanSonar/BlueBoat-Control/tools/check_ros_isolation.py
+```
+
 ## 2. Operator commands
 
 Send a command to the running stack:
@@ -92,6 +105,7 @@ ros2 topic pub --once /blueboat/input_str std_msgs/msg/String "data: <command>"
 | `pinger_preset`, `pinger_filter_yaml` | real | `slow_rov`, `~/.config/blueboat_control/pinger_tuning.yaml` | The pinger filter's preset, and the live tuning file over it (see section 8). |
 | `session_mode` | real | `False` | Run session (the station passes true): connect and wait; each run is started and stopped on `/blueboat/run_command` and gets its own logs. Needs a `controller_type`. |
 | `record_bag` | real | `True` | In a run session, record a ros2 bag of every topic except the sonar. |
+| `guest_export` | all three | `True` (real), `False` (simulation, replay) | The guest's read-only topics, in ROS domain 40 ([GUEST_EXPORT.md](GUEST_EXPORT.md)). |
 | `spawn_yaw` | simulation | `0.0` | Start heading in radians, east-north-up convention (0 = East). |
 | `sim_config` | simulation | `field_equivalent` | `field_equivalent`: the boat model identified on field logs, with the real boat's gains and position timing. `legacy`: the older model, only to reproduce old simulations. |
 | `plant`, `odom_profile`, `odom_seed` | simulation | empty, empty, `0` | Override one piece of `sim_config` (see `FIELD_TUNING.md`). |

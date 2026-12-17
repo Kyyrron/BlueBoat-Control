@@ -26,6 +26,8 @@ sources import each other as bare modules (`import custom_functions`, `import PI
 | `param_set.py` | `src/robot_interaction/` | `blueboat_parameter_control` | SERVO function + GCS sysid remapping; watchdogged |
 | `uwgps_log.py` | `src/robot_interaction/` | `underwater_gps_logger` | Water Linked UGPS HTTP poller: `/uw_gps/fix` JSON at `raw_rate_hz` (4), the legacy `/uw_gps_data` packet on the 2 Hz full cycle; every request has a (connect, read) timeout (2026-11-24) |
 | `pinger_estimator.py` | `src/robot_interaction/` | `pinger_estimator` | The USBL pinger (2026-11-24): filter + legacy value, live tuning file; the ONE publisher of `/blueboat/pinger_coordinates` and `/blueboat/pinger/*`. Filter: ROS-free `pinger_filter.py`; parameters: `pinger_params.py` |
+| `guest_export_collector.py` | `src/robot_interaction/` | `guest_export_collector` | Guest export (2026-12-11): reads odom, GPS and the pinger estimate in our domain (refuses anything but LOCALHOST), sends JSON datagrams to 127.0.0.1:41040 (`port`); publishes nothing. Anchor, conversions: ROS-free `guest_export_lib.py` (the anchor is a copy of MCS `core/geo.py`) |
+| `guest_export_publisher.py` | `src/robot_interaction/` | `blueboat_export` (**domain 40, SUBNET**) | Publishes `/blueboat/export/*` from those datagrams. No subscription, no service; only the 192.168.2.x interface (waits until there is one) |
 | `path_generation.py` | `src/_custom_libraries/` | `path_generation` | `/path_request` server; trajectory library |
 | `path_publisher.py` | `src/_custom_libraries/` | `path_publisher` | Whole-path preview for RViz |
 | `bag_replay.py` | `src/` | `bag_replay` | Kinematic Gazebo replay of one run's bag (§2.3) |
@@ -90,6 +92,23 @@ change; what file a thing lives in may not (N1). The `fsin` table must stay at
 | `/blueboat/update_path` | srv `blueboat_interfaces/srv/UpdatePath` | in | `master_control` — every launch | Replanner, tests: live path update (§4) |
 | `/blueboat/path_progress` | `String` (JSON `blueboat_path_progress/1`) | out | `master_control` — every launch, 10 Hz + on change | Replanner, MCS: tau, state, ids, `min_change_point` |
 | `/blueboat/path_update_event` | `String` (JSON `blueboat_path_update_event/1`), reliable depth 50 | out | `master_control` | `robot_interface` / `simulation_interface` (the run's `-pathlog.csv`), the bag |
+
+**Guest export** (2026-12-11, owner order; `guest_export_launch.py`, argument `guest_export`: true in
+`BlueBoat_launch.py`, false in `Sim_launch.py` and `Replay_launch.py`). **ROS domain 40, SUBNET; invisible from ours.**
+Publisher: `guest_export_publisher` only; reliable, volatile, depth 10 unless said. Guest's page: `docs/GUEST_EXPORT.md`.
+
+| Topic | Type | Content |
+|---|---|---|
+| `/blueboat/export/odom` | `nav_msgs/Odometry` | `/blueboat/odom`, stamped at reception (MAVROS stamps read 0), frame `odom_local_enu` |
+| `/blueboat/export/gps` | `sensor_msgs/NavSatFix` | `/mavros/global_position/global`, stamped at reception |
+| `/blueboat/export/frame_origin` | `sensor_msgs/NavSatFix`, depth 1 TRANSIENT_LOCAL, 1 Hz | Latitude and longitude of local (0, 0), by MCS's anchor |
+| `/blueboat/export/pinger/local` | `geometry_msgs/PoseWithCovarianceStamped` | the estimate's x, y, depth, covariance; not sent without a position |
+| `/blueboat/export/pinger/position` | `sensor_msgs/NavSatFix` | the same point through the anchor; NO_FIX + NaN unless tracking or coasting |
+| `/blueboat/export/pinger/ellipse` | `std_msgs/String` (JSON `blueboat_export_ellipse/1`) | the estimate's own ellipse and covariance, plus a 72-point latitude / longitude polygon |
+
+Everything else of ours is pinned to `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST` in code (`ros_pin.py`, launch files);
+`tools/check_ros_isolation.py` checks the running programs. Tests: `test/test_guest_export.py` (no ROS),
+`test/guest_export_integration.py`.
 
 **Run sessions** (`session_mode:=true`, every station real-robot launch). The four
 "session only" rows exist only then and only on the real graph; `Sim_launch.py` and a CLI

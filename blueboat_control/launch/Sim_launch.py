@@ -1,3 +1,11 @@
+# ROS isolation (2026-12-11): every process of this launch joins ROS on this PC only,
+# whatever the shell that started it says.
+import os as _os
+
+_os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"
+for _var in ("ROS_STATIC_PEERS", "ROS_LOCALHOST_ONLY"):
+    _os.environ.pop(_var, None)
+
 from pathlib import Path
 
 import yaml
@@ -26,6 +34,7 @@ sl_odom_profile = sl.declare_arg('odom_profile', default_value = '')   # passthr
 sl_odom_seed = sl.declare_arg('odom_seed', default_value = 0)          # seed of the odometry timing draws
 sl_vertical_model = sl.declare_arg('vertical_model', default_value = 'standalone')  # identified plant (R-8, 2026-11-15): standalone = this launch starts no sea node, so Gazebo's box + plugin damping + box CoG | sea_node = a sea node is started beside it (CAD hydrostatics, its damping, physical CoG)
 sl_tuning_file = sl.declare_arg('tuning_file', default_value = '')     # ROS parameter file of gains flown on a given day (config/field_runs/*.yaml)
+sl.declare_arg('guest_export', default_value = False)                            # the guest's topics in ROS domain 40 (docs/GUEST_EXPORT.md)
 
 SIM_CONFIGS = {
         'field_equivalent': dict(plant='identified', odom_raw=True, gain_profile='field',
@@ -141,6 +150,10 @@ def launch_setup():
                             # timeouts on /clock (2026-11-07)
                             'time_source': 'ros',
                             'gain_profile': cfg['gain_profile']}))
+
+        # Guest export (2026-12-11): /blueboat/export/* in ROS domain 40, docs/GUEST_EXPORT.md
+        if sl.arg('guest_export'):
+                sl.include('blueboat_control', 'guest_export_launch.py')
 
         return sl.launch_description()
 

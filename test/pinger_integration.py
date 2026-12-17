@@ -16,6 +16,14 @@ Runs on a private ROS_DOMAIN_ID, signals only its own process groups, writes
 under a temporary data root. Exit 0 when every check passes.
 """
 
+# ROS isolation (2026-12-11): this tool (and every process it starts) joins ROS on this PC only,
+# whatever the shell that started it says.
+import os as _os
+
+_os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"
+for _var in ("ROS_STATIC_PEERS", "ROS_LOCALHOST_ONLY"):
+    _os.environ.pop(_var, None)
+
 import argparse
 import csv
 import glob

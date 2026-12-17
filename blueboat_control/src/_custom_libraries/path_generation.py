@@ -22,6 +22,9 @@
 #     4. THE SHAPE LIBRARY    single_pose
 # ============================================================================
 
+import ros_pin
+ros_pin.pin(__name__)      # ROS on this PC only (before rclpy.init)
+
 import json
 import rclpy
 from rclpy.node import Node

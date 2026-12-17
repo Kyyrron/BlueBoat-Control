@@ -32,6 +32,9 @@
 #                           _bag_teardown
 # ============================================================================
 
+import ros_pin
+ros_pin.pin(__name__)      # ROS on this PC only (before rclpy.init)
+
 import json
 import os
 import re

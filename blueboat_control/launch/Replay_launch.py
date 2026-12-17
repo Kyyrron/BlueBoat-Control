@@ -31,6 +31,14 @@ metadata.yaml (`blueboat_world_meta/1`, the contract the Mission Control
 Station reads too). No blueboat_sss_sim code is imported (CM-3).
 """
 
+# ROS isolation (2026-12-11): every process of this launch joins ROS on this PC only,
+# whatever the shell that started it says.
+import os as _os
+
+_os.environ["ROS_AUTOMATIC_DISCOVERY_RANGE"] = "LOCALHOST"
+for _var in ("ROS_STATIC_PEERS", "ROS_LOCALHOST_ONLY"):
+    _os.environ.pop(_var, None)
+
 import math
 import os
 import re
@@ -50,6 +58,7 @@ sl.declare_arg('heave_gate', default_value = True)      # ... only when it looks
 sl.declare_arg('start_paused', default_value = False)
 sl.declare_arg('gui', default_value = True)
 sl.declare_arg('placement', default_value = 'gps')      # gps: placed by the world's anchor; origin: the run's launch point on the world origin
+sl.declare_arg('guest_export', default_value = False)   # the guest's topics in ROS domain 40 (docs/GUEST_EXPORT.md)
 
 STOCK_WORLD_NAME = 'ocean'
 
@@ -132,6 +141,10 @@ def launch_setup():
               # The pose a simulated sonar started over this world renders from.
               'publish_boat_pose': True}
     sl.node('blueboat_control', 'bag_replay.py', output='screen', parameters=params)
+
+    # Guest export (2026-12-11): /blueboat/export/* in ROS domain 40, docs/GUEST_EXPORT.md
+    if sl.arg('guest_export'):
+        sl.include('blueboat_control', 'guest_export_launch.py')
 
     return sl.launch_description()
 

@@ -45,6 +45,8 @@ for _p in (_HERE, os.path.join(_HERE, "..", "_custom_libraries")):
     if os.path.isdir(_p) and _p not in sys.path:
         sys.path.insert(0, _p)
 
+import ros_pin                                      # noqa: E402
+ros_pin.pin(__name__)           # ROS on this PC only (before rclpy.init)
 import pinger_params as pp                          # noqa: E402
 from pinger_filter import LegacyPinger, PingerFilter, fix_from_json, status_of_age   # noqa: E402
 
